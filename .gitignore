@@ -35,3 +35,4 @@ htmlcov/
 
 # Eval run logs (local noise; reports and raw JSON are committed)
 evals/results/*.log
+evals/longmemeval/data/
