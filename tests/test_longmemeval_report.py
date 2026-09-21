@@ -1,0 +1,63 @@
+"""Aggregation per ability per condition, and the report's required copy."""
+
+from evals.longmemeval.report import render_markdown, summarize
+
+
+def _row(qid, ability, correct_mem, correct_rag, error=None):
+    outcomes = []
+    for cond, correct in (("memcache", correct_mem), ("naive_rag", correct_rag)):
+        outcomes.append(
+            {
+                "condition": cond,
+                "answer": "x",
+                "correct": correct,
+                "judge_error": "unparseable" if correct is None and not error else None,
+                "context_tokens": 100,
+                "latency_seconds": 2.0,
+                "tiers_used": ["L2"] if cond == "memcache" else [],
+                "warnings": [],
+                "error": None,
+            }
+        )
+    return {
+        "question_id": qid,
+        "ability": ability,
+        "question_type": ability,
+        "question": "q",
+        "gold_answer": "a",
+        "seeded_sessions": 3,
+        "outcomes": [] if error else outcomes,
+        "error": error,
+    }
+
+
+def test_summarize_accuracy_per_ability():
+    rows = [
+        _row("q1", "multi-session", True, False),
+        _row("q2", "multi-session", False, False),
+        _row("q3", "abstention", True, True),
+    ]
+    s = summarize(rows)
+    ms = s["by_ability"]["multi-session"]
+    assert ms["memcache"]["accuracy"] == 0.5
+    assert ms["memcache"]["judged"] == 2
+    assert s["overall"]["memcache"]["accuracy"] == 2 / 3
+    assert s["overall"]["naive_rag"]["accuracy"] == 1 / 3
+
+
+def test_summarize_excludes_unjudged_from_accuracy():
+    rows = [_row("q1", "multi-session", True, None)]
+    s = summarize(rows)
+    assert s["overall"]["naive_rag"]["judged"] == 0
+    assert s["overall"]["naive_rag"]["judge_errors"] == 1
+
+
+def test_render_markdown_contains_caveat_and_failures():
+    rows = [
+        _row("q1", "multi-session", True, False),
+        _row("q9", "abstention", None, None, error="RuntimeError: boom"),
+    ]
+    md = render_markdown(rows, "LongMemEval, test")
+    assert "not comparable to the paper's leaderboard" in md
+    assert "q9" in md and "RuntimeError: boom" in md
+    assert "memcache" in md and "naive_rag" in md
