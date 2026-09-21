@@ -72,6 +72,25 @@ def _resources() -> tuple[Any, Any, Any, Any]:
     return _worker_engine, _worker_neo4j, _worker_nlp, _worker_embedder
 
 
+def _episode_times(meta: dict[str, Any]) -> tuple[datetime, datetime]:
+    """Episode start/end: the caller's occurred_at when parseable, else now.
+
+    An unparseable value falls back to now rather than failing the task:
+    the timestamp is auxiliary provenance, not the payload.
+    """
+    raw = meta.get("occurred_at")
+    if isinstance(raw, str):
+        try:
+            when = datetime.fromisoformat(raw)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+            return when, when
+        except ValueError:
+            logger.warning("Ignoring unparseable occurred_at: %r", raw)
+    now = datetime.now(UTC)
+    return now, now
+
+
 def _embed_summary(model: Any, text: str) -> list[float]:
     v = model.encode(text, normalize_embeddings=True)
     return [float(x) for x in v.tolist()]
@@ -353,7 +372,7 @@ def process_conversation(
         )
         return {"status": "skipped", "reason": "summarization_failed"}
 
-    now = datetime.now(UTC)
+    start_time, end_time = _episode_times(meta)
     episode_meta: dict[str, Any] = {**meta, "celery_task_id": task_id} if task_id else meta
 
     try:
@@ -370,8 +389,8 @@ def process_conversation(
                 session_id=session_id,
                 summary=summary,
                 embedding=embedding,
-                start_time=now,
-                end_time=now,
+                start_time=start_time,
+                end_time=end_time,
                 metadata=episode_meta or None,
                 user_id=user_id,
             )

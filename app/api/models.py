@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -22,6 +23,9 @@ class MemoryIngestRequest(BaseModel):
     user_id: str | None = Field(default=None, min_length=1)
     messages: list[Message] = Field(min_length=1)
     metadata: dict[str, Any] | None = None
+    #: Optional real-world time of the conversation, for backdated ingestion
+    #: (benchmarks replay historical sessions). Absent means "now".
+    occurred_at: datetime | None = None
 
 
 class MemoryIngestResponse(BaseModel):

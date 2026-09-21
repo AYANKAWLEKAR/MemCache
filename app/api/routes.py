@@ -80,11 +80,15 @@ def ingest_memory(
             detail="Failed to persist messages to Redis",
         ) from exc
 
+    metadata = dict(payload.metadata or {})
+    if payload.occurred_at is not None:
+        metadata["occurred_at"] = payload.occurred_at.isoformat()
+
     try:
         task = api_services.enqueue_conversation_task(
             payload.session_id,
             messages,
-            payload.metadata,
+            metadata or None,
             payload.user_id,
         )
     except Exception as exc:
