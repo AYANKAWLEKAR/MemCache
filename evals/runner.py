@@ -312,6 +312,10 @@ def _plant_goals(scenario: EvalScenario, run: RunRecord) -> None:
 
 
 def _reset_eval_data(scenario: EvalScenario) -> None:
+    reset_prefix_data(tuple(scenario.alias_names))
+
+
+def reset_prefix_data(alias_names: tuple[str, ...]) -> None:
     """Wipe ALL prior eval data (prefix-wide), not just this repetition's user.
 
     Two isolation hazards force this beyond the demo's per-user reset:
@@ -372,7 +376,7 @@ def _reset_eval_data(scenario: EvalScenario) -> None:
             """,
             prefix=prefix,
         )
-        for name in scenario.alias_names:
+        for name in alias_names:
             s.run(
                 """
                 MATCH (p:UserProfile)-[r:HAS_ALIAS]->(:Entity {name: $n})
