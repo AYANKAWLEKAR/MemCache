@@ -13,7 +13,7 @@ from app.config import settings
 from app.db.postgres import session_scope
 from app.services.activation import spread_activation
 from app.services.neo4j_store import GraphEntityRow, Neo4jStore
-from app.services.postgres_store import EpisodeSearchResult, PostgresStore
+from app.services.postgres_store import EpisodeSearchResult, FactSearchResult, PostgresStore
 from app.services.proactive import assemble_activated, build_seeds, explain_path
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ class RetrievalError(RuntimeError):
 def _source_tier(source_type: str) -> str:
     if source_type == "recent_message":
         return "L1"
-    if source_type == "episode":
+    if source_type in {"episode", "fact"}:
         return "L2"
     if source_type == "tool_failure":
         return "L4"
@@ -57,6 +57,10 @@ def _format_recent_messages(messages: list[dict[str, Any]]) -> tuple[list[str], 
 
 
 def _episode_similarity(hit: EpisodeSearchResult) -> float:
+    return 1.0 - hit.distance
+
+
+def _fact_similarity(hit: FactSearchResult) -> float:
     return 1.0 - hit.distance
 
 
@@ -144,6 +148,30 @@ def _format_episode_hits(
                 similarity=similarity,
                 age_days=round(age_days, 3),
                 decayed_score=round(decayed_score, 6),
+            )
+        )
+    return lines, sources
+
+
+def _format_fact_hits(hits: list[FactSearchResult]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Render kept fact hits as a chronological timeline, oldest first.
+
+    Facts come back from `search_facts` ordered by similarity, but a timeline
+    reads more naturally in date order, so they are re-sorted here after the
+    caller has already applied the similarity threshold.
+    """
+    ordered = sorted(hits, key=lambda hit: hit.occurred_at)
+    lines: list[str] = []
+    sources: list[dict[str, Any]] = []
+    for hit in ordered:
+        lines.append(f"[{hit.occurred_at:%Y-%m-%d}] {hit.text}")
+        sources.append(
+            _source(
+                "fact",
+                fact_id=hit.id,
+                episode_id=hit.episode_id,
+                session_id=hit.session_id,
+                similarity=round(_fact_similarity(hit), 4),
             )
         )
     return lines, sources
@@ -538,6 +566,7 @@ def retrieve_context(
 
     episode_lines: list[str] = []
     episode_sources: list[dict[str, Any]] = []
+    query_embedding: list[float] | None = None
     try:
         query_embedding = _embed_query(query)
         engine = api_services.get_postgres_engine()
@@ -572,6 +601,33 @@ def retrieve_context(
     except Exception:
         overall_status = "degraded"
         warnings.append("PostgreSQL retrieval unavailable; returning partial context")
+
+    # Own try/except, separate from episodes above: a facts-table outage (for
+    # example a missing `episode_facts` table) must never hide episodes, and an
+    # episode-side failure must never suppress facts either. Only runs once the
+    # embedding actually exists, so a failed embed does not double-count.
+    fact_lines: list[str] = []
+    fact_sources: list[dict[str, Any]] = []
+    if settings.retrieval_max_facts > 0 and query_embedding is not None:
+        try:
+            engine = api_services.get_postgres_engine()
+            with session_scope(engine) as session:
+                fact_store = PostgresStore(session)
+                fact_hits = fact_store.search_facts(
+                    query_embedding,
+                    session_id,
+                    limit=settings.retrieval_max_facts,
+                    user_id=user_id,
+                )
+            kept_facts = [
+                hit
+                for hit in fact_hits
+                if _fact_similarity(hit) >= settings.retrieval_fact_similarity_threshold
+            ]
+            fact_lines, fact_sources = _format_fact_hits(kept_facts)
+        except Exception:
+            overall_status = "degraded"
+            warnings.append("Fact retrieval unavailable; returning partial context")
 
     graph_lines: list[str] = []
     graph_sources: list[dict[str, Any]] = []
@@ -624,6 +680,7 @@ def retrieve_context(
         [
             ("Recent Conversation", recent_lines, recent_sources),
             ("User Profile", profile_lines, profile_sources),
+            ("Relevant Facts", fact_lines, fact_sources),
             # Failures sit ahead of episodes: an agent about to act needs "do
             # not repeat this" to survive truncation before older narrative.
             ("Known Failures", failure_lines, failure_sources),
