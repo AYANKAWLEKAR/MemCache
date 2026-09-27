@@ -20,7 +20,7 @@ Background measurements (session scratchpad, `facts_scope_results.json`): user-t
   - `fact_extraction_model: str = "qwen2.5:3b"` (initial default; the controller sets the final default from the extraction-model bake-off in a separate one-line commit)
   - `fact_extraction_think: bool | None = None` (None: omit the Ollama `think` field; False: send `"think": false`; the controller sets it together with the model)
   - `fact_extraction_num_ctx: int = 8192`
-  - `fact_extraction_num_predict: int = 512`
+  - `fact_extraction_num_predict: int = 1024`
   - `fact_extraction_timeout_seconds: float = 120.0`
   - `fact_extraction_max_facts: int = 40`
   - `retrieval_max_facts: int = 15`

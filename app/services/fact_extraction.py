@@ -58,6 +58,10 @@ def parse_facts(raw: str, *, max_facts: int) -> list[str]:
     try:
         doc = json.loads(raw, object_pairs_hook=_Pairs)
     except (TypeError, ValueError):
+        if raw.strip():
+            logger.warning(
+                "Fact extraction output was not valid JSON (length %d)", len(raw)
+            )
         return []
     root: Any = doc
     if isinstance(doc, _Pairs):
@@ -66,6 +70,7 @@ def parse_facts(raw: str, *, max_facts: int) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for text in _strings(root):
+        text = text.replace("\x00", "")
         fact = " ".join(text.split())
         if len(fact) < 3:
             continue
@@ -110,8 +115,14 @@ def extract_facts(
         with httpx.Client(timeout=cfg.fact_extraction_timeout_seconds) as client:
             resp = client.post(url, json=payload, headers=headers)
             resp.raise_for_status()
-            raw = resp.json().get("response") or ""
+            body = resp.json()
+            raw = body.get("response") or ""
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Fact extraction failed: %s", exc)
         return []
+    if body.get("done_reason") == "length":
+        logger.warning(
+            "Fact extraction output truncated at num_predict for model %s",
+            cfg.fact_extraction_model,
+        )
     return parse_facts(raw, max_facts=cfg.fact_extraction_max_facts)

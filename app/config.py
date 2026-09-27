@@ -142,7 +142,7 @@ class Settings(BaseSettings):
     # without thinking support ignore the field.
     fact_extraction_think: bool | None = False
     fact_extraction_num_ctx: int = 8192
-    fact_extraction_num_predict: int = 512
+    fact_extraction_num_predict: int = 1024
     fact_extraction_timeout_seconds: float = 120.0
     fact_extraction_max_facts: int = 40
 

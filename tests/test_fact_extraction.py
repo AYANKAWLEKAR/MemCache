@@ -1,5 +1,6 @@
 """Per-session fact extraction via Ollama (mocked HTTP)."""
 
+import logging
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -390,3 +391,109 @@ def test_extract_facts_non_json_response_returns_empty():
         )
 
     assert out == []
+
+
+def test_extract_facts_logs_warning_when_truncated(caplog):
+    """extract_facts logs a warning naming the model when done_reason is 'length'."""
+    cfg = Settings(
+        fact_extraction_model="qwen3:14b",
+        fact_extraction_think=None,
+        fact_extraction_num_ctx=8192,
+        fact_extraction_num_predict=512,
+        fact_extraction_timeout_seconds=120.0,
+        fact_extraction_max_facts=40,
+        ollama_base_url="http://ollama:11434",
+        ollama_api_key="",
+    )
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "response": '{"facts": ["The user has a cat."]}',
+        "done_reason": "length",
+    }
+    mock_resp.raise_for_status = MagicMock()
+
+    with patch("app.services.fact_extraction.httpx.Client") as client_cls:
+        inst = MagicMock()
+        inst.__enter__.return_value = inst
+        inst.post.return_value = mock_resp
+        client_cls.return_value = inst
+
+        with caplog.at_level(logging.WARNING, logger="app.services.fact_extraction"):
+            out = extract_facts(
+                [{"role": "user", "content": "test"}],
+                date_label="2023-05-20",
+                settings=cfg,
+            )
+
+    assert out == ["The user has a cat."]
+    assert "qwen3:14b" in caplog.text
+    assert "num_predict" in caplog.text
+
+
+def test_extract_facts_no_warning_when_not_truncated(caplog):
+    """extract_facts logs nothing when done_reason is not 'length'."""
+    cfg = Settings(
+        fact_extraction_model="qwen3:14b",
+        fact_extraction_think=None,
+        fact_extraction_num_ctx=8192,
+        fact_extraction_num_predict=512,
+        fact_extraction_timeout_seconds=120.0,
+        fact_extraction_max_facts=40,
+        ollama_base_url="http://ollama:11434",
+        ollama_api_key="",
+    )
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "response": '{"facts": ["The user has a cat."]}',
+        "done_reason": "stop",
+    }
+    mock_resp.raise_for_status = MagicMock()
+
+    with patch("app.services.fact_extraction.httpx.Client") as client_cls:
+        inst = MagicMock()
+        inst.__enter__.return_value = inst
+        inst.post.return_value = mock_resp
+        client_cls.return_value = inst
+
+        with caplog.at_level(logging.WARNING, logger="app.services.fact_extraction"):
+            extract_facts(
+                [{"role": "user", "content": "test"}],
+                date_label="2023-05-20",
+                settings=cfg,
+            )
+
+    assert caplog.records == []
+
+
+def test_parse_facts_invalid_json_logs_warning(caplog):
+    """Non-empty malformed JSON logs a warning including the input length."""
+    raw = '{"facts": [invalid json]}'
+    with caplog.at_level(logging.WARNING, logger="app.services.fact_extraction"):
+        facts = parse_facts(raw, max_facts=40)
+
+    assert facts == []
+    assert str(len(raw)) in caplog.text
+
+
+def test_parse_facts_empty_string_does_not_log_warning(caplog):
+    """Empty input stays silent (no warning) since there is nothing to parse."""
+    with caplog.at_level(logging.WARNING, logger="app.services.fact_extraction"):
+        facts = parse_facts("", max_facts=40)
+
+    assert facts == []
+    assert caplog.records == []
+
+
+def test_parse_facts_removes_nul_characters():
+    """NUL characters are stripped from fact strings (Postgres TEXT rejects them)."""
+    raw = '{"facts": ["The user has a \\u0000cat."]}'
+    facts = parse_facts(raw, max_facts=40)
+    assert len(facts) == 1
+    assert "\x00" not in facts[0]
+    assert facts[0] == "The user has a cat."
+
+
+def test_config_fact_extraction_num_predict_default_is_1024():
+    """Default num_predict is 1024, above the measured qwen3:14b max of 421 tokens."""
+    cfg = Settings()
+    assert cfg.fact_extraction_num_predict == 1024
