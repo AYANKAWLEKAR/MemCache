@@ -235,3 +235,19 @@ def test_legacy_edge_without_count_reads_as_one(l3_store, neo4j_driver):
     nb = l3_store.fetch_neighborhood(["old-a"], radius=1)
     counts = [e.count for e in nb.edges if e.rel == "RELATED_TO"]
     assert counts == [1]
+
+
+# ---------------------------------------------------------------- facts
+
+
+@pytest.mark.integration
+def test_set_episode_facts_sets_the_property(l3_store, neo4j_driver):
+    """set_episode_facts writes the facts array onto the existing Episode node."""
+    sid = "sess_facts"
+    l3_store.upsert_session(sid)
+    l3_store.upsert_episode(sid, episode_id=500, summary="Facts test.")
+    l3_store.set_episode_facts(500, ["The user has a cat.", "The user lives in NYC."])
+    with neo4j_driver.session() as s:
+        rec = s.run("MATCH (e:Episode {id: 500}) RETURN e.facts AS facts").single()
+    assert rec is not None
+    assert rec["facts"] == ["The user has a cat.", "The user lives in NYC."]

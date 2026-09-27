@@ -113,6 +113,19 @@ class Neo4jStore:
                 summary=summary,
             )
 
+    def set_episode_facts(self, episode_id: int, facts: list[str]) -> None:
+        """SET the Episode node's `facts` property to the given list (episode facts feature).
+
+        Overwrites any prior value, matching the replace semantics of
+        `PostgresStore.insert_facts`, which this call follows in the same ingest.
+        """
+        q = """
+        MATCH (e:Episode {id: $episode_id})
+        SET e.facts = $facts
+        """
+        with self._driver.session() as session:
+            session.run(q, episode_id=episode_id, facts=facts)
+
     def merge_entities(
         self,
         names: list[str],

@@ -14,6 +14,7 @@ from sqlalchemy.exc import OperationalError
 from app.config import settings
 from app.db.neo4j import create_driver_from_settings, ensure_constraints
 from app.db.postgres import create_engine_from_settings, ensure_l2_schema, session_scope
+from app.services.fact_extraction import extract_facts
 from app.services.graph_extraction import (
     conversation_text,
     entity_cooccurrence_pairs,
@@ -96,6 +97,41 @@ def _embed_summary(model: Any, text: str) -> list[float]:
     return [float(x) for x in v.tolist()]
 
 
+def _extract_facts_best_effort(
+    messages: list[dict[str, Any]], start_time: datetime
+) -> list[str]:
+    """Per-session fact extraction, guarded at the ingest boundary.
+
+    `extract_facts` already never raises by its own contract, but this call
+    sits inside the ingest's happy path, so nothing here may become a retry
+    or fail the episode: any exception logs a warning and yields no facts.
+    """
+    try:
+        return extract_facts(messages, date_label=start_time.strftime("%Y-%m-%d"))
+    except Exception:
+        logger.warning("Fact extraction failed; continuing without facts", exc_info=True)
+        return []
+
+
+def _embed_facts_best_effort(
+    embedder: Any, facts: list[str]
+) -> tuple[list[str], list[list[float]]]:
+    """Embed extracted facts with the same embedder used for the summary.
+
+    Best-effort: an embedding failure clears the facts along with the
+    embeddings, rather than inserting a mismatched or partial set, and must
+    not trigger a retry.
+    """
+    if not facts:
+        return [], []
+    try:
+        vectors = embedder.encode(facts, normalize_embeddings=True)
+        return facts, [[float(x) for x in v.tolist()] for v in vectors]
+    except Exception:
+        logger.warning("Fact embedding failed; continuing without facts", exc_info=True)
+        return [], []
+
+
 def _write_l3(
     neo_driver: Any,
     *,
@@ -104,10 +140,13 @@ def _write_l3(
     summary: str,
     flat_text: str,
     nlp: Any,
+    facts: list[str] | None = None,
 ) -> None:
     store = Neo4jStore(neo_driver)
     store.upsert_session(session_id)
     store.upsert_episode(session_id, episode_id, summary)
+    if facts:
+        store.set_episode_facts(episode_id, facts)
 
     doc = nlp(flat_text)
     entities = ner_entity_texts(doc)
@@ -301,6 +340,7 @@ def process_conversation(
 
     existing_episode_id: int | None = None
     summary: str | None = None
+    existing_facts: list[str] = []
 
     try:
         with session_scope(engine) as session:
@@ -313,6 +353,7 @@ def process_conversation(
             if existing_episode_id is not None:
                 row = store.get_episode_by_id(existing_episode_id)
                 summary = row.summary if row is not None else None
+                existing_facts = store.get_episode_facts(existing_episode_id)
     except OperationalError as e:
         logger.exception("Postgres read failed")
         raise self.retry(exc=e) from e
@@ -327,6 +368,7 @@ def process_conversation(
                 summary=summary,
                 flat_text=flat_text,
                 nlp=nlp,
+                facts=existing_facts,
             )
             if user_id:
                 _write_profile(
@@ -381,6 +423,11 @@ def process_conversation(
         logger.exception("Embedding failed")
         raise self.retry(exc=e) from e
 
+    facts: list[str] = []
+    if settings.fact_extraction_enabled:
+        facts = _extract_facts_best_effort(messages, start_time)
+    facts, fact_embeddings = _embed_facts_best_effort(embedder, facts)
+
     episode_id: int
     try:
         with session_scope(engine) as session:
@@ -394,6 +441,15 @@ def process_conversation(
                 metadata=episode_meta or None,
                 user_id=user_id,
             )
+            if facts:
+                store.insert_facts(
+                    episode_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                    facts=facts,
+                    embeddings=fact_embeddings,
+                    occurred_at=start_time,
+                )
     except OperationalError as e:
         logger.exception("Postgres insert failed")
         raise self.retry(exc=e) from e
@@ -407,6 +463,7 @@ def process_conversation(
             summary=summary,
             flat_text=flat_text,
             nlp=nlp,
+            facts=facts,
         )
         if user_id:
             _write_profile(
