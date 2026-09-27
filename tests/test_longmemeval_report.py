@@ -61,3 +61,20 @@ def test_render_markdown_contains_caveat_and_failures():
     assert "not comparable to the paper's leaderboard" in md
     assert "q9" in md and "RuntimeError: boom" in md
     assert "memcache" in md and "naive_rag" in md
+
+
+def test_summarize_and_render_accept_legacy_rows_without_new_fields():
+    """A checkpoint row written before context/source_counts/facts_stored/
+    evidence_facts existed must still summarize and render."""
+    rows = [
+        _row("q1", "multi-session", True, False),
+        _row("q2", "abstention", True, True),
+    ]
+    assert rows
+    assert "facts_stored" not in rows[0]
+    assert "context" not in rows[0]["outcomes"][0]
+    assert "source_counts" not in rows[0]["outcomes"][0]
+    assert "evidence_facts" not in rows[0]
+    s = summarize(rows)
+    assert s["n_questions"] == len(rows)
+    render_markdown(rows, "legacy check")

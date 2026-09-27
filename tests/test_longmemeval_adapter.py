@@ -60,3 +60,14 @@ def test_abstention_flag():
     inst["question_id"] = "q1_abs"
     assert adapt(inst).is_abstention
     assert adapt(inst).ability == "abstention"
+
+
+def test_adapt_carries_answer_session_ids():
+    q = adapt(_instance())
+    assert q.answer_session_ids == ("sess_a",)
+
+
+def test_adapt_defaults_answer_session_ids_when_absent():
+    inst = _instance()
+    del inst["answer_session_ids"]
+    assert adapt(inst).answer_session_ids == ()

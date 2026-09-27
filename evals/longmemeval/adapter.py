@@ -38,6 +38,9 @@ class LongMemEvalQuestion:
     question_date: str
     is_abstention: bool
     sessions: tuple[AdaptedSession, ...]
+    #: Dataset session ids that carry the answer's evidence, straight from
+    #: the instance. Used for post-hoc diagnostics, not for adapting itself.
+    answer_session_ids: tuple[str, ...] = ()
 
 
 def adapt(instance: dict) -> LongMemEvalQuestion:
@@ -76,4 +79,5 @@ def adapt(instance: dict) -> LongMemEvalQuestion:
         question_date=instance["question_date"],
         is_abstention="_abs" in instance["question_id"],
         sessions=tuple(sessions),
+        answer_session_ids=tuple(instance.get("answer_session_ids", [])),
     )

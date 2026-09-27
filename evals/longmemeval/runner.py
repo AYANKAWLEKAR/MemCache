@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from evals.conditions import MemcacheCondition, NaiveRagCondition, RunRecord
@@ -41,6 +41,12 @@ class ConditionOutcome:
     tiers_used: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     error: str | None = None
+    #: The context text this condition actually built and answered from, so
+    #: a failure can be inspected after the fact.
+    context: str = ""
+    #: Count of `built.sources` by their "type" key; empty for conditions
+    #: that carry no sources (naive_rag, full_transcript, no_memory).
+    source_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -52,6 +58,13 @@ class QuestionResult:
     gold_answer: str
     seeded_sessions: int
     outcomes: tuple[ConditionOutcome, ...]
+    #: Total `episode_facts` rows stored for this question's user after
+    #: seeding. Read best-effort from Postgres; 0 when the read failed.
+    facts_stored: int = 0
+    #: Dataset session id of each answer session mapped to that session's
+    #: stored facts in ordinal order. Read best-effort from Postgres; empty
+    #: when the read failed.
+    evidence_facts: dict[str, list[str]] = field(default_factory=dict)
     error: str | None = None
 
     def to_dict(self) -> dict:
@@ -131,6 +144,7 @@ def _run_question(
 
     session_ids = _seed(handle, question, user_id)
     run = _build_run_record(question, user_id, session_ids)
+    facts_stored, evidence_facts = _fetch_fact_diagnostics(question, user_id)
 
     def retrieve_fn(session_id: str, uid: str, query: str, max_tokens: int) -> dict:
         resp = handle.client.post(
@@ -174,6 +188,8 @@ def _run_question(
         gold_answer=question.answer,
         seeded_sessions=len(session_ids),
         outcomes=tuple(outcomes),
+        facts_stored=facts_stored,
+        evidence_facts=evidence_facts,
     )
 
 
@@ -207,6 +223,10 @@ def _measure(
         tiers: tuple[str, ...] = ()
         if condition.name == "memcache":
             tiers = tuple(sorted({s.get("tier", "?") for s in built.sources}))
+        source_counts: dict[str, int] = {}
+        for s in built.sources:
+            source_type = s.get("type", "?")
+            source_counts[source_type] = source_counts.get(source_type, 0) + 1
         return ConditionOutcome(
             condition=condition.name,
             answer=answer.text,
@@ -216,6 +236,8 @@ def _measure(
             latency_seconds=round(answer.seconds, 2),
             tiers_used=tiers,
             warnings=built.warnings,
+            context=built.context or "",
+            source_counts=source_counts,
         )
     except Exception as exc:
         logger.exception("condition %s failed", condition.name)
@@ -248,6 +270,58 @@ def _seed(handle, question: LongMemEvalQuestion, user_id: str) -> list[str]:
         )
         assert resp.status_code == 202, resp.text
     return session_ids
+
+
+def _evidence_session_map(
+    question: LongMemEvalQuestion, user_id: str
+) -> dict[str, str]:
+    """Harness session id -> dataset session id, for answer sessions only.
+
+    Pure: no I/O. Harness ids follow the same convention `_seed` uses to
+    ingest each session, index i in the adapted, time-sorted
+    `question.sessions` becomes `f"{user_id}-s{i:03d}"`, so this stays in
+    step with what was actually seeded without re-deriving order elsewhere.
+    """
+    answer_ids = set(question.answer_session_ids)
+    return {
+        f"{user_id}-s{i:03d}": sess.session_id
+        for i, sess in enumerate(question.sessions)
+        if sess.session_id in answer_ids
+    }
+
+
+def _fetch_fact_diagnostics(
+    question: LongMemEvalQuestion, user_id: str
+) -> tuple[int, dict[str, list[str]]]:
+    """Best-effort `episode_facts` read after seeding.
+
+    Returns the total row count for this user, and each answer session's
+    stored facts in ordinal order keyed by dataset session id. Postgres is
+    diagnostic here, not load-bearing, so any failure is logged and the
+    defaults are returned rather than failing the question.
+    """
+    try:
+        from app.api import services as api_services
+
+        engine = api_services.get_postgres_engine()
+        evidence_facts: dict[str, list[str]] = {}
+        with engine.connect() as conn:
+            (count,) = conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM episode_facts WHERE user_id = %s", (user_id,)
+            ).fetchone()
+            for harness_id, dataset_id in _evidence_session_map(
+                question, user_id
+            ).items():
+                rows = conn.exec_driver_sql(
+                    "SELECT text FROM episode_facts WHERE session_id = %s "
+                    "AND user_id = %s ORDER BY ordinal",
+                    (harness_id, user_id),
+                ).fetchall()
+                evidence_facts[dataset_id] = [text for (text,) in rows]
+        return int(count), evidence_facts
+    except Exception:
+        logger.exception("episode_facts read failed for %s", user_id)
+        return 0, {}
 
 
 def _build_run_record(
