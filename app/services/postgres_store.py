@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
-from app.db.postgres import Episode
+from app.db.postgres import Episode, EpisodeFact
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,19 @@ class EpisodeSearchResult:
     #: Canonical owner; None for rows written before ownership existed. Last so
     #: existing positional construction keeps working.
     user_id: str | None = None
+
+
+@dataclass(frozen=True)
+class FactSearchResult:
+    """One row from `search_facts`, including cosine distance to the query."""
+
+    id: int
+    episode_id: int
+    session_id: str
+    user_id: str | None
+    text: str
+    occurred_at: datetime
+    distance: float
 
 
 class PostgresStore:
@@ -126,3 +139,94 @@ class PostgresStore:
         )
         row = self._session.execute(stmt).scalar_one_or_none()
         return int(row) if row is not None else None
+
+    def insert_facts(
+        self,
+        episode_id: int,
+        *,
+        session_id: str,
+        user_id: str | None,
+        facts: Sequence[str],
+        embeddings: Sequence[Sequence[float]],
+        occurred_at: datetime,
+    ) -> int:
+        """Replace an episode's facts: delete its existing rows, then insert
+        `facts` in order as `ordinal` 0..n-1. Returns the number of rows written.
+
+        Raises `ValueError` if `facts` and `embeddings` are not the same length;
+        that check runs before anything is deleted, so a bad call leaves prior
+        facts untouched.
+        """
+        if len(facts) != len(embeddings):
+            raise ValueError(
+                f"facts and embeddings must be the same length: "
+                f"{len(facts)} != {len(embeddings)}"
+            )
+        self._session.execute(delete(EpisodeFact).where(EpisodeFact.episode_id == episode_id))
+        for ordinal, (fact_text, embedding) in enumerate(zip(facts, embeddings, strict=True)):
+            self._session.add(
+                EpisodeFact(
+                    episode_id=episode_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                    ordinal=ordinal,
+                    text=fact_text,
+                    embedding=list(embedding),
+                    occurred_at=occurred_at,
+                )
+            )
+        self._session.flush()
+        return len(facts)
+
+    def get_episode_facts(self, episode_id: int) -> list[str]:
+        """Facts for one episode, ordered by extraction order (`ordinal`)."""
+        stmt = (
+            select(EpisodeFact.text)
+            .where(EpisodeFact.episode_id == episode_id)
+            .order_by(EpisodeFact.ordinal)
+        )
+        return list(self._session.execute(stmt).scalars().all())
+
+    def search_facts(
+        self,
+        query_embedding: Sequence[float],
+        session_id: str,
+        limit: int = 15,
+        user_id: str | None = None,
+    ) -> list[FactSearchResult]:
+        """Facts nearest `query_embedding`, ordered by cosine distance.
+
+        Scope mirrors `search_episodes`: without `user_id` the search is
+        session-locked; with it, the scope widens to the user's facts everywhere
+        plus the current session.
+        """
+        if limit <= 0:
+            return []
+        q = list(query_embedding)
+        dist = EpisodeFact.embedding.cosine_distance(q)
+        scope = (
+            EpisodeFact.session_id == session_id
+            if user_id is None
+            else or_(EpisodeFact.user_id == user_id, EpisodeFact.session_id == session_id)
+        )
+        stmt = (
+            select(EpisodeFact, dist.label("distance"))
+            .where(scope)
+            .order_by(dist)
+            .limit(limit)
+        )
+        rows = self._session.execute(stmt).all()
+        out: list[FactSearchResult] = []
+        for fact, distance in rows:
+            out.append(
+                FactSearchResult(
+                    id=fact.id,
+                    episode_id=fact.episode_id,
+                    session_id=fact.session_id,
+                    user_id=fact.user_id,
+                    text=fact.text,
+                    occurred_at=fact.occurred_at,
+                    distance=float(distance),
+                )
+            )
+        return out

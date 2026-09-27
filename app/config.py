@@ -132,6 +132,23 @@ class Settings(BaseSettings):
     proactive_fetch_radius: int = 4
     proactive_max_items: int = 8
 
+    # Fact extraction (Ollama, per-episode). Model default is provisional and
+    # will be reassessed by the controller once accuracy is measured; treat it
+    # as a placeholder, not a chosen model.
+    fact_extraction_enabled: bool = True
+    fact_extraction_model: str = "qwen2.5:3b"
+    # None lets the model use its own default reasoning behavior; set True/False
+    # to force thinking on or off for models that support the switch.
+    fact_extraction_think: bool | None = None
+    fact_extraction_num_ctx: int = 8192
+    fact_extraction_num_predict: int = 512
+    fact_extraction_timeout_seconds: float = 120.0
+    fact_extraction_max_facts: int = 40
+
+    # Retrieval of extracted facts (search_facts).
+    retrieval_max_facts: int = 15
+    retrieval_fact_similarity_threshold: float = 0.25
+
     def get_valid_api_keys(self) -> set[str]:
         """Return set of valid API keys for auth."""
         return {k.strip() for k in self.api_keys.split(",") if k.strip()}
