@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+import re
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import httpx
@@ -21,13 +22,20 @@ INSTRUCTION = (
     "places. Write each fact as one short standalone sentence in third person starting "
     "with 'The user', copying exact numbers, amounts, names and item names. Keep relative "
     "time phrases (like 'last month') exactly as written. Skip greetings, questions to "
-    "the assistant, and generic requests for help that reveal no fact. Return JSON: "
+    "the assistant, and generic requests for help that reveal no fact. Do not report "
+    "the conversation's own date, time or timestamp as a fact. Return JSON: "
     '{{"facts": ["...", ...]}}. Return {{"facts": []}} if there are none.'
 )
 
 
 class _Pairs(list):
     """A JSON object kept as (key, value) pairs, so repeated keys survive parsing."""
+
+
+# Matches a complete, well-formed JSON string literal (quotes included), so a
+# truncated trailing literal with no closing quote is never matched.
+_STRING_LITERAL_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
+_FACTS_KEY_RE = re.compile(r'"facts"\s*:')
 
 
 def build_extraction_prompt(messages: list[dict[str, Any]], date_label: str) -> str | None:
@@ -54,22 +62,11 @@ def _strings(node: Any) -> Iterator[str]:
             yield from _strings(value)
 
 
-def parse_facts(raw: str, *, max_facts: int) -> list[str]:
-    try:
-        doc = json.loads(raw, object_pairs_hook=_Pairs)
-    except (TypeError, ValueError):
-        if raw.strip():
-            logger.warning(
-                "Fact extraction output was not valid JSON (length %d)", len(raw)
-            )
-        return []
-    root: Any = doc
-    if isinstance(doc, _Pairs):
-        under_facts = [value for key, value in doc if key == "facts"]
-        root = under_facts if under_facts else doc
+def _normalize_facts(strings: Iterable[str], *, max_facts: int) -> list[str]:
+    """Whitespace-normalize, strip NULs, dedup (case-insensitively) and cap facts."""
     out: list[str] = []
     seen: set[str] = set()
-    for text in _strings(root):
+    for text in strings:
         text = text.replace("\x00", "")
         fact = " ".join(text.split())
         if len(fact) < 3:
@@ -82,6 +79,53 @@ def parse_facts(raw: str, *, max_facts: int) -> list[str]:
         if len(out) >= max_facts:
             break
     return out
+
+
+def _salvage_raw_facts(raw: str) -> list[str]:
+    """Recover complete fact strings from JSON truncated mid-array.
+
+    Finds the ``"facts"`` key, then pulls out every *complete* JSON string
+    literal that follows it. An incomplete trailing literal (no closing
+    quote, because generation was cut off) never matches and is dropped.
+    Returns [] if there is no ``"facts"`` key.
+    """
+    key_match = _FACTS_KEY_RE.search(raw)
+    if key_match is None:
+        return []
+    tail = raw[key_match.end():]
+    facts: list[str] = []
+    for literal_match in _STRING_LITERAL_RE.finditer(tail):
+        try:
+            facts.append(json.loads(literal_match.group(0)))
+        except (TypeError, ValueError):
+            continue
+    return facts
+
+
+def parse_facts(raw: str, *, max_facts: int) -> list[str]:
+    try:
+        doc = json.loads(raw, object_pairs_hook=_Pairs)
+    except (TypeError, ValueError):
+        if not raw.strip():
+            return []
+        out = _normalize_facts(_salvage_raw_facts(raw), max_facts=max_facts)
+        if out:
+            logger.warning(
+                "Fact extraction output was not valid JSON (length %d); "
+                "salvaged %d fact(s) from truncated output",
+                len(raw),
+                len(out),
+            )
+        else:
+            logger.warning(
+                "Fact extraction output was not valid JSON (length %d)", len(raw)
+            )
+        return out
+    root: Any = doc
+    if isinstance(doc, _Pairs):
+        under_facts = [value for key, value in doc if key == "facts"]
+        root = under_facts if under_facts else doc
+    return _normalize_facts(_strings(root), max_facts=max_facts)
 
 
 def extract_facts(

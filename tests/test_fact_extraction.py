@@ -68,6 +68,33 @@ def test_build_extraction_prompt_ends_with_instruction():
     assert prompt.endswith(INSTRUCTION.format(date=date_label))
 
 
+def test_build_extraction_prompt_skips_session_date_pseudo_facts():
+    """Prompt instructs the model not to report the conversation's own date/time as a fact."""
+    messages = [
+        {
+            "role": "user",
+            "content": "[Session date: 2023/05/21 (Sun) 04:23]\nI have a dog.",
+        }
+    ]
+    prompt = build_extraction_prompt(messages, "2023-05-20")
+    assert prompt is not None
+    assert (
+        "Do not report the conversation's own date, time or timestamp as a fact."
+        in prompt
+    )
+
+
+def test_instruction_places_date_skip_sentence_right_after_skip_greetings():
+    """The new sentence sits immediately after the 'Skip greetings' sentence, rest unchanged."""
+    marker = "Skip greetings, questions to the assistant, and generic requests for help that reveal no fact."
+    assert marker in INSTRUCTION
+    idx = INSTRUCTION.index(marker) + len(marker)
+    remainder = INSTRUCTION[idx:].lstrip()
+    assert remainder.startswith(
+        "Do not report the conversation's own date, time or timestamp as a fact."
+    )
+
+
 def test_parse_facts_basic():
     """Basic fact extraction from JSON."""
     raw = '{"facts": ["The user spent $800 on a handbag.", "The user has a cat."]}'
@@ -497,3 +524,59 @@ def test_config_fact_extraction_num_predict_default_is_1024():
     """Default num_predict is 1024, above the measured qwen3:14b max of 421 tokens."""
     cfg = Settings()
     assert cfg.fact_extraction_num_predict == 1024
+
+
+def test_parse_facts_salvages_complete_facts_from_truncated_json():
+    """Truncated JSON (cut off mid-array) salvages only the complete string literals."""
+    raw = (
+        '{"facts": ["The user has a cat.", "The user owns an Instant Pot.", '
+        '"The user bought a Coa'
+    )
+    facts = parse_facts(raw, max_facts=40)
+    assert facts == ["The user has a cat.", "The user owns an Instant Pot."]
+
+
+def test_parse_facts_salvages_truncated_json_with_escaped_quotes():
+    """A salvaged fact containing escaped quotes decodes correctly."""
+    raw = (
+        '{"facts": ["The user said \\"hello\\" to her friend.", "The user has a c'
+    )
+    facts = parse_facts(raw, max_facts=40)
+    assert facts == ['The user said "hello" to her friend.']
+
+
+def test_parse_facts_truncated_garbage_without_facts_key_returns_empty():
+    """Truncated garbage with no 'facts' key returns an empty list."""
+    raw = '{"nope": ["The user has a cat.", "The user owns an Instant P'
+    facts = parse_facts(raw, max_facts=40)
+    assert facts == []
+
+
+def test_parse_facts_valid_json_unaffected_by_salvage_path():
+    """Valid (non-truncated) JSON still parses via the normal path, unaffected by salvage logic."""
+    raw = '{"facts": ["The user has a cat.", "The user has a dog."]}'
+    facts = parse_facts(raw, max_facts=40)
+    assert facts == ["The user has a cat.", "The user has a dog."]
+
+
+def test_parse_facts_salvage_applies_dedup_and_max_facts():
+    """Dedup (case-insensitive) and max_facts apply to salvaged facts too."""
+    raw = (
+        '{"facts": ["The user has a cat.", "the user has a cat.", '
+        '"The user has a dog.", "The user has a bi'
+    )
+    facts = parse_facts(raw, max_facts=1)
+    assert facts == ["The user has a cat."]
+
+
+def test_parse_facts_logs_warning_with_salvaged_count_on_truncated_json(caplog):
+    """The invalid-JSON warning still fires and may note how many facts were salvaged."""
+    raw = (
+        '{"facts": ["The user has a cat.", "The user owns an Instant Pot.", '
+        '"The user bought a Coa'
+    )
+    with caplog.at_level(logging.WARNING, logger="app.services.fact_extraction"):
+        facts = parse_facts(raw, max_facts=40)
+
+    assert facts == ["The user has a cat.", "The user owns an Instant Pot."]
+    assert str(len(raw)) in caplog.text
