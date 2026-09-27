@@ -132,14 +132,15 @@ class Settings(BaseSettings):
     proactive_fetch_radius: int = 4
     proactive_max_items: int = 8
 
-    # Fact extraction (Ollama, per-episode). Model default is provisional and
-    # will be reassessed by the controller once accuracy is measured; treat it
-    # as a placeholder, not a chosen model.
+    # Fact extraction (Ollama, per-episode, user turns only). Measured on 54
+    # answer-bearing LongMemEval sessions, the answer detail survived in 53 with
+    # qwen3:14b, 51 with qwen3:8b and 40 with qwen2.5:3b; qwen3:4b ignored the
+    # instruction. Thinking must be off: with it on, JSON mode returned "{}".
     fact_extraction_enabled: bool = True
-    fact_extraction_model: str = "qwen2.5:3b"
-    # None lets the model use its own default reasoning behavior; set True/False
-    # to force thinking on or off for models that support the switch.
-    fact_extraction_think: bool | None = None
+    fact_extraction_model: str = "qwen3:14b"
+    # None omits Ollama's `think` field; False sends "think": false. Models
+    # without thinking support ignore the field.
+    fact_extraction_think: bool | None = False
     fact_extraction_num_ctx: int = 8192
     fact_extraction_num_predict: int = 512
     fact_extraction_timeout_seconds: float = 120.0
