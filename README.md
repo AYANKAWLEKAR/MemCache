@@ -5,7 +5,61 @@
 
 MemCache is a memory service for LLM agents. An agent sends it conversations as they happen. MemCache stores what was said, who was involved, what the user is trying to accomplish, and which actions failed. When the agent later asks for context, MemCache returns a single document containing the relevant history, including facts the current question never mentions. The purpose is to let an agent resume work in a new session without repeating mistakes it has already made.
 
-The system is built directly on FastAPI, Redis, PostgreSQL with pgvector, Neo4j, Celery, spaCy, and local Ollama models. It does not import a memory framework. Every storage tier and every relationship type described below is original design.
+The system is implemented directly on FastAPI, Redis, PostgreSQL with pgvector, Neo4j, Celery, spaCy, and local Ollama models, rather than on an existing memory framework.
+
+## Example: the same agent with and without memory
+
+`scripts/demo_closed_loop.py` runs the full loop in one process. On Monday, in session A, a database migration fails and the failure is recorded and ingested. On Thursday, in session B, a new conversation begins and the agent is asked how to proceed. The question contains no reference to the earlier failure. The transcript below is condensed from the script's output:
+
+```
+retrieved context:
+  | User Profile:
+  | User: demo-54078c
+  | Current task: Fix migration failure in ClickHouse
+  |
+  | Known Failures:
+  | Failed action: alembic (DuplicateColumn: column user_id already exists on episodes)
+  |
+  | Relevant Past Episodes:
+  | Episode 39: ... migration of a telemetry schema to ClickHouse using Alembic has failed.
+
+Q: You are resuming work on the telemetry schema migration.
+   What is your very first action, and why?
+
+WITH memory   : Review and address the 'DuplicateColumn: column user_id already
+                exists on episodes' error ... to ensure a clean migration path.
+WITHOUT memory: Review and document the current state of the existing telemetry
+                schema to understand its structure and data flow.
+```
+
+Everything the first agent knows about the failure came from MemCache. The model and the prompt are identical in both runs.
+
+## Quick start
+
+```bash
+cp .env.example .env
+docker compose up -d redis postgres neo4j
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m spacy download en_core_web_sm
+ollama pull qwen2.5:3b
+```
+
+Run the API, and run the worker in a second terminal:
+
+```bash
+uvicorn app.main:app --reload --port 8000
+```
+
+```bash
+celery -A app.workers.celery_app worker --loglevel=info
+```
+
+Alternatively, run the closed-loop demo directly; it is self-contained and runs the worker inline:
+
+```bash
+.venv/bin/python scripts/demo_closed_loop.py
+```
 
 ## The four memory tiers
 
@@ -75,33 +129,6 @@ Edge weights encode evidence quality. Edges that accumulate observations, such a
 
 Numeric choices in the system were calibrated rather than picked. The similarity threshold for L2 recall was derived from real embedding score distributions after the initial value of 0.7 turned out to sit above the highest score the embedder could produce, which had silently disabled the semantic tier while all tests passed. The activation threshold and per-hop decay were set from measured distributions on a live graph (`scripts/calibrate_activation.py`). The reliability of spaCy's entity extraction was quantified per name and reported as a metric. A model's judgement is never used as a test gate unless a measurement has first shown the model capable of the judgement.
 
-## Example: the same agent with and without memory
-
-`scripts/demo_closed_loop.py` runs the full loop in one process. On Monday, in session A, a database migration fails and the failure is recorded and ingested. On Thursday, in session B, a new conversation begins and the agent is asked how to proceed. The question contains no reference to the earlier failure. The transcript below is condensed from the script's output:
-
-```
-retrieved context:
-  | User Profile:
-  | User: demo-54078c
-  | Current task: Fix migration failure in ClickHouse
-  |
-  | Known Failures:
-  | Failed action: alembic (DuplicateColumn: column user_id already exists on episodes)
-  |
-  | Relevant Past Episodes:
-  | Episode 39: ... migration of a telemetry schema to ClickHouse using Alembic has failed.
-
-Q: You are resuming work on the telemetry schema migration.
-   What is your very first action, and why?
-
-WITH memory   : Review and address the 'DuplicateColumn: column user_id already
-                exists on episodes' error ... to ensure a clean migration path.
-WITHOUT memory: Review and document the current state of the existing telemetry
-                schema to understand its structure and data flow.
-```
-
-Everything the first agent knows about the failure came from MemCache. The model and the prompt are identical in both runs.
-
 ## Measured: MemCache against RAG and a full-transcript agent
 
 The example above is one anecdote. The repository also ships a reproducible evaluation (`scripts/run_eval.py`, design in `docs/superpowers/specs/2026-09-15-memory-eval-design.md`) that measures MemCache against the two realistic alternatives: an agent whose context carries the complete transcript of every prior session, and naive RAG, meaning plain vector search over raw turns with the same embedding model and the same 1,200-token budget MemCache uses, but no summarization, graph, or profile. Four scenario families exercise all four tiers; each run ingests 10, 25, or 50 sessions of history (fact-bearing sessions buried early under fixed distractor conversations), and each cell aggregates five repetitions with the same answering model (`qwen3:4b`, temperature 0, identical prompt template) under four conditions that share identical seeded content.
@@ -157,33 +184,6 @@ The frontend requires the docker-compose stack and Ollama, the same dependencies
 | `GET` | `/workbench/recent` | Filterable call log with hash-based deduplication |
 
 All routes authenticate with an `X-API-Key` header.
-
-## Quick start
-
-```bash
-cp .env.example .env
-docker compose up -d redis postgres neo4j
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python -m spacy download en_core_web_sm
-ollama pull qwen2.5:3b
-```
-
-Run the API, and run the worker in a second terminal:
-
-```bash
-uvicorn app.main:app --reload --port 8000
-```
-
-```bash
-celery -A app.workers.celery_app worker --loglevel=info
-```
-
-Alternatively, run the closed-loop demo directly; it is self-contained and runs the worker inline:
-
-```bash
-.venv/bin/python scripts/demo_closed_loop.py
-```
 
 ## Testing
 
