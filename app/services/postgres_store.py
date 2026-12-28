@@ -119,6 +119,31 @@ class PostgresStore:
             )
         return out
 
+    def visible_episode_ids(
+        self,
+        episode_sessions: Mapping[int, str | None],
+        *,
+        session_id: str,
+        user_id: str,
+    ) -> set[int]:
+        """Which of these episodes the user may see: same scope as `search_episodes`.
+
+        Takes the session the graph files each id under. When Postgres has been
+        reset, an id can name one person's row here and another's node in the
+        graph, so the two must agree.
+        """
+        if not episode_sessions:
+            return set()
+        stmt = select(Episode.id, Episode.session_id).where(
+            Episode.id.in_(list(episode_sessions)),
+            or_(Episode.user_id == user_id, Episode.session_id == session_id),
+        )
+        return {
+            episode_id
+            for episode_id, owner_session in self._session.execute(stmt)
+            if episode_sessions[episode_id] == owner_session
+        }
+
     def get_episode_by_id(self, episode_id: int) -> Episode | None:
         """Load a single episode by primary key (handy for tests and admin)."""
         return self._session.get(Episode, episode_id)

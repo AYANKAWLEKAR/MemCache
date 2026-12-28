@@ -23,6 +23,7 @@ from app.services.graph_extraction import (
 )
 from app.services.neo4j_store import Neo4jStore
 from app.services.postgres_store import PostgresStore
+from app.services.profile_extraction import user_messages
 from app.services.summarization import summarize_conversation_ollama
 from app.services.task_hierarchy import adjudicate_placement, shortlist_candidates
 from app.services.task_inference import adjudicate_task
@@ -138,7 +139,7 @@ def _write_l3(
     session_id: str,
     episode_id: int,
     summary: str,
-    flat_text: str,
+    messages: list[dict[str, Any]],
     nlp: Any,
     facts: list[str] | None = None,
 ) -> None:
@@ -148,16 +149,20 @@ def _write_l3(
     if facts:
         store.set_episode_facts(episode_id, facts)
 
-    doc = nlp(flat_text)
+    doc = nlp(conversation_text(messages))
     entities = ner_entity_texts(doc)
     if entities:
         store.merge_entities(entities, episode_id=episode_id)
 
     pairs = entity_cooccurrence_pairs(doc, window_tokens=10)
     if pairs:
-        store.create_relationships(pairs)
+        store.create_relationships(pairs, episode_id=episode_id)
 
-    decisions, preferences = extract_decisions_preferences_regex(flat_text)
+    # Entities come from both sides, but only the user can decide or prefer
+    # something on their own behalf.
+    decisions, preferences = extract_decisions_preferences_regex(
+        "\n".join(user_messages(messages))
+    )
     if decisions or preferences:
         store.record_decisions_and_preferences(episode_id, decisions, preferences)
 
@@ -266,6 +271,7 @@ def _claim_workbench(
     session_id: str,
     episode_id: int,
     task_id: str | None,
+    user_id: str | None,
 ) -> None:
     """Attach the session's unlinked tool calls to this episode, then mirror
     identity+outcome into the graph as ToolCall nodes.
@@ -274,7 +280,8 @@ def _claim_workbench(
     """
     try:
         claimed = claim_tool_calls(
-            engine, session_id=session_id, episode_id=episode_id, task_id=task_id
+            engine, session_id=session_id, episode_id=episode_id, task_id=task_id,
+            user_id=user_id,
         )
         if claimed:
             Neo4jStore(neo_driver).link_tool_calls(
@@ -296,8 +303,8 @@ def _write_profile(
 ) -> None:
     """Resolve the canonical profile for this ingest.
 
-    Kept separate from `_write_l3` because the profile rules need role-aware
-    access to the message list, while `_write_l3` only receives flattened text.
+    Kept separate from `_write_l3` because it needs a `user_id`, which not
+    every ingest has.
     """
     from app.services.profile_extraction import resolve_profile_from_messages
     from app.services.profile_store import ProfileStore
@@ -336,8 +343,6 @@ def process_conversation(
     if not session_id or not isinstance(messages, list):
         return {"status": "error", "reason": "invalid_arguments"}
 
-    flat_text = conversation_text(messages)
-
     existing_episode_id: int | None = None
     summary: str | None = None
     existing_facts: list[str] = []
@@ -366,7 +371,7 @@ def process_conversation(
                 session_id=session_id,
                 episode_id=existing_episode_id,
                 summary=summary,
-                flat_text=flat_text,
+                messages=messages,
                 nlp=nlp,
                 facts=existing_facts,
             )
@@ -395,6 +400,7 @@ def process_conversation(
                 session_id=session_id,
                 episode_id=existing_episode_id,
                 task_id=resolved_task_id,
+                user_id=user_id,
             )
         except (Neo4jError, OSError) as e:
             logger.exception("Neo4j write failed (retry path)")
@@ -461,7 +467,7 @@ def process_conversation(
             session_id=session_id,
             episode_id=episode_id,
             summary=summary,
-            flat_text=flat_text,
+            messages=messages,
             nlp=nlp,
             facts=facts,
         )
@@ -490,6 +496,7 @@ def process_conversation(
             session_id=session_id,
             episode_id=episode_id,
             task_id=main_task_id,
+            user_id=user_id,
         )
     except (Neo4jError, OSError) as e:
         logger.exception("Neo4j write failed after L2 insert; retry will reconcile graph")

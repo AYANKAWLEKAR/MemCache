@@ -186,6 +186,20 @@ def test_related_to_count_increments_on_reobservation(l3_store, neo4j_driver):
 
 
 @pytest.mark.integration
+def test_relating_the_same_episode_again_adds_nothing(l3_store, neo4j_driver):
+    """A Celery retry writes the same episode's links a second time."""
+    pair = ("Rust", "Northwind Robotics")
+    for episode_id, times in ((1, 2), (1, 2), (2, 1)):
+        l3_store.create_relationships([pair] * times, episode_id=episode_id)
+    with neo4j_driver.session() as s:
+        rec = s.run(
+            "MATCH (:Entity {name:'rust'})-[r:RELATED_TO]-(:Entity {name:'northwind robotics'}) "
+            "RETURN r.count AS c, r.episode_ids AS ids, r.episode_counts AS counts"
+        ).single()
+    assert (rec["c"], rec["ids"], rec["counts"]) == (3, [1, 2], [2, 1])
+
+
+@pytest.mark.integration
 def test_mentions_count_increments_on_reobservation(l3_store, neo4j_driver):
     l3_store.upsert_session("sess_w")
     l3_store.upsert_episode("sess_w", episode_id=-77001, summary="w")

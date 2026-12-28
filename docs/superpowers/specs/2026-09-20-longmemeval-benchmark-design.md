@@ -71,7 +71,9 @@ under the seed and taking a prefix.
 **`evals/longmemeval/adapter.py`**
 Pure conversion of one benchmark instance into the harness's shapes: an
 ordered list of sessions, each with a session id, the haystack timestamp,
-and fixed messages with a date line prepended to the first message. Also
+and the messages exactly as recorded. The date travels separately, as
+`occurred_at`, because a date line in the first message was extracted as if
+it were something the user had said. Also
 extracts the question, gold answer, question type, and question date. No I/O
 and no store access, so it is unit testable in isolation.
 
@@ -119,8 +121,11 @@ checkpointed persistence.
 Ingesting roughly 2,500 sessions is an overnight run. Per-question results
 append to a JSONL checkpoint file as they complete. On start, the runner
 reads the checkpoint and skips completed question ids, so a crash resumes
-rather than restarts. A failed question is recorded with its error and never
-dropped. The final JSON and Markdown are rendered from the checkpoint, so an
+rather than restarts. A failed question is recorded with its error, never
+dropped, and retried on resume. If Ollama stops answering, the run aborts
+instead of recording every remaining question as an error. Ollama replies
+made during ingest are cached on disk by request content, so a rerun after a
+retrieval-only change does not pay for ingest again. The final JSON and Markdown are rendered from the checkpoint, so an
 interrupted run still produces a partial report.
 
 ## App change: backdated ingestion
@@ -138,7 +143,10 @@ designed.
 Carried over from the existing eval and enforced by construction:
 
 - Both conditions are built from the same `RunRecord`, so they see identical
-  ingested content, including the date lines.
+  ingested content. Session dates reach MemCache as `occurred_at` and
+  `naive_rag` through its session headers.
+- Both search with the bare question. The current date is given to the
+  answering model only.
 - `naive_rag` embeds with the same model MemCache uses (the dedicated CPU
   instance) and packs under the same 1200-token cap.
 - The answering prompt and the judge prompt are identical across conditions.
@@ -146,8 +154,9 @@ Carried over from the existing eval and enforced by construction:
 
 ## Error handling
 
-- A failed session ingest fails that question, which is recorded and
-  skipped on resume; other questions proceed.
+- A session that stores no episode is ingested again, up to three attempts.
+  If it still stores nothing, the question fails, is recorded, and is retried
+  on resume; other questions proceed.
 - A failed retrieval, answer, or judge call is recorded on that question's
   result with the exception text.
 - Preflight refuses to start when the stack or the `qwen3:14b` model is

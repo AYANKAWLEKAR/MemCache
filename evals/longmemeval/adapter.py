@@ -1,10 +1,12 @@
 """Pure conversion of one LongMemEval instance into harness shapes.
 
 No I/O and no store access. Sessions are sorted by their real timestamp
-(the S variant ships sorted, but the contract here does not rely on it),
-each session's first message gains a bracketed date line so summaries and
-the RAG corpus both see the date, and empty turns are dropped because the
-ingest API requires non-empty content.
+(the S variant ships sorted, but the contract here does not rely on it)
+and empty turns are dropped because the ingest API requires non-empty
+content. Message text is left as recorded: the date travels as
+`occurred_at`, which MemCache renders on facts and episodes and the RAG
+condition renders in its session headers. Writing it into the first message
+made fact extraction store the date itself as something the user said.
 """
 
 from __future__ import annotations
@@ -58,10 +60,6 @@ def adapt(instance: dict) -> LongMemEvalQuestion:
         ]
         if not messages:
             continue
-        messages[0] = {
-            "role": messages[0]["role"],
-            "content": f"[Session date: {date_text}]\n{messages[0]['content']}",
-        }
         sessions.append(
             AdaptedSession(
                 session_id=session_id,

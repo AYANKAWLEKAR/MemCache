@@ -35,7 +35,7 @@ def test_parse_timestamp():
     )
 
 
-def test_adapt_orders_by_time_and_prepends_date():
+def test_adapt_orders_by_time_and_leaves_message_text_unchanged():
     q = adapt(_instance())
     assert q.question_id == "q1"
     assert q.ability == "multi-session"
@@ -43,10 +43,7 @@ def test_adapt_orders_by_time_and_prepends_date():
     assert [s.session_id for s in q.sessions] == ["sess_a", "sess_b"]
     first = q.sessions[0]
     assert first.occurred_at == datetime(2023, 5, 20, 2, 21, tzinfo=UTC)
-    assert first.messages[0]["content"].startswith(
-        "[Session date: 2023/05/20 (Sat) 02:21]"
-    )
-    assert "I adopted a cat." in first.messages[0]["content"]
+    assert first.messages[0]["content"] == "I adopted a cat."
 
 
 def test_adapt_drops_empty_turns():

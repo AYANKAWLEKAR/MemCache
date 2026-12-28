@@ -78,3 +78,26 @@ def test_summarize_and_render_accept_legacy_rows_without_new_fields():
     s = summarize(rows)
     assert s["n_questions"] == len(rows)
     render_markdown(rows, "legacy check")
+
+
+def test_report_states_how_many_questions_were_scored():
+    incomplete = _row("q2", "abstention", True, True)
+    incomplete["outcomes"][0].update(error="ConnectError: x", correct=None)
+    md = render_markdown([_row("q1", "multi-session", True, False), incomplete], "t")
+    assert "50-question" not in md
+    assert "1 of 2 questions were scored for both conditions" in md
+
+
+def test_paired_comparison_uses_only_questions_scored_for_both():
+    rows = [_row(f"w{i}", "multi-session", True, False) for i in range(7)]
+    rows += [_row("l", "multi-session", False, True), _row("tie", "abstention", True, True)]
+    rows += [_row("unjudged", "abstention", True, None)]
+    paired = summarize(rows)["paired"]
+    assert (paired["n"], paired["memcache_only"], paired["naive_rag_only"]) == (9, 7, 1)
+    # Exact two-sided McNemar: 2 * (C(8,0) + C(8,1)) / 2**8.
+    assert paired["p_value"] == 18 / 256
+    assert "p = 0.070" in render_markdown(rows, "t")
+
+
+def test_paired_comparison_without_disagreement_has_p_of_one():
+    assert summarize([_row("q", "abstention", True, True)])["paired"]["p_value"] == 1.0

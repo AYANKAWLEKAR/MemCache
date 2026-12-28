@@ -75,7 +75,7 @@ def tree(stack, monkeypatch):
         tool_name="alembic", status="error",
         error="DuplicateColumn: user_id already exists",
     )
-    claim_tool_calls(engine, session_id=root_s, episode_id=e_root, task_id=root)
+    claim_tool_calls(engine, session_id=root_s, episode_id=e_root, user_id=uid, task_id=root)
 
     # An UNRELATED open goal of the same user, with its own failing call. It is
     # reachable from the leaf only through the UserProfile hub
@@ -87,7 +87,7 @@ def tree(stack, monkeypatch):
         engine, session_id=other_s, user_id=uid, task_id=other,
         tool_name="calendar", status="error", error="VenueUnavailable: all booked",
     )
-    claim_tool_calls(engine, session_id=other_s, episode_id=e_other, task_id=other)
+    claim_tool_calls(engine, session_id=other_s, episode_id=e_other, user_id=uid, task_id=other)
 
     g = Neo4jStore(driver)
     for sid, eid, summ in (

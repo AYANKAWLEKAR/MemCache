@@ -159,11 +159,12 @@ class Neo4jStore:
         UNWIND $rows AS row
         MERGE (ent:Entity {name: row.norm})
         SET ent.display_name = row.raw
-        WITH ent
+        WITH ent, row
         MATCH (ep:Episode {id: $episode_id})
         MERGE (ep)-[m:MENTIONS]->(ent)
         ON CREATE SET m.count = 1
         ON MATCH  SET m.count = coalesce(m.count, 1) + 1
+        SET m.display_name = row.raw
         """
         rows = [{"raw": raw, "norm": norm} for raw, norm in ordered]
         cypher = q_with_mentions if episode_id is not None else q_merge_only
@@ -174,8 +175,15 @@ class Neo4jStore:
                 session.run(cypher, rows=rows)
         return [norm for _, norm in ordered]
 
-    def create_relationships(self, pairs: list[tuple[str, str]]) -> None:
-        """Create RELATED_TO between Entity pairs (normalized names). MERGEs missing entities."""
+    def create_relationships(
+        self, pairs: list[tuple[str, str]], *, episode_id: int | None = None
+    ) -> None:
+        """Create RELATED_TO between Entity pairs (normalized names). MERGEs missing entities.
+
+        Entities are shared across users, so the link also records which episode
+        made each observation. A link without that is never shown to anyone.
+        An episode is counted once per link, so retrying an ingest adds nothing.
+        """
         if not pairs:
             return
         q = """
@@ -183,8 +191,13 @@ class Neo4jStore:
         MERGE (a:Entity {name: pair.a})
         MERGE (b:Entity {name: pair.b})
         MERGE (a)-[r:RELATED_TO]->(b)
-        ON CREATE SET r.count = pair.n
-        ON MATCH  SET r.count = coalesce(r.count, 1) + pair.n
+        ON CREATE SET r.count = 0
+        WITH r, pair
+        WHERE $episode_id IS NULL OR NOT $episode_id IN coalesce(r.episode_ids, [])
+        SET r.count = coalesce(r.count, 1) + pair.n
+        WITH r, pair WHERE $episode_id IS NOT NULL
+        SET r.episode_ids = coalesce(r.episode_ids, []) + $episode_id,
+            r.episode_counts = coalesce(r.episode_counts, []) + pair.n
         """
         # Canonicalize direction so (a,b) and (b,a) share one edge and one
         # counter, and fold repeats within this call into a single increment.
@@ -199,7 +212,7 @@ class Neo4jStore:
         if not payload:
             return
         with self._driver.session() as session:
-            session.run(q, pairs=payload)
+            session.run(q, pairs=payload, episode_id=episode_id)
 
     def record_decisions_and_preferences(
         self,
@@ -277,10 +290,15 @@ class Neo4jStore:
             session.run(q, episode_id=episode_id, rows=rows)
 
     def query_session_entities(self, session_id: str) -> list[GraphEntityRow]:
-        """Entities mentioned across episodes for this session."""
+        """Entities mentioned across episodes for this session.
+
+        The display name is the spelling used in this session. The one on the
+        Entity node is whatever any user wrote last.
+        """
         q = """
-        MATCH (s:Session {id: $session_id})-[:HAS_EPISODE]->(:Episode)-[:MENTIONS]->(e:Entity)
-        RETURN DISTINCT e.name AS name, e.display_name AS display_name
+        MATCH (s:Session {id: $session_id})-[:HAS_EPISODE]->(ep:Episode)-[m:MENTIONS]->(e:Entity)
+        WITH e, m ORDER BY ep.id
+        RETURN e.name AS name, last(collect(m.display_name)) AS display_name
         ORDER BY name
         """
         with self._driver.session() as session:
@@ -295,21 +313,30 @@ class Neo4jStore:
                 )
             return rows
 
-    def query_related_entities(self, entity_name: str, *, max_hops: int = 2) -> list[str]:
-        """Variable-length RELATED_TO (undirected) up to `max_hops`."""
+    def query_related_entities(
+        self, entity_name: str, *, max_hops: int = 2, session_id: str | None = None
+    ) -> list[str]:
+        """Variable-length RELATED_TO (undirected) up to `max_hops`.
+
+        Entities are shared across users. Pass `session_id` whenever the result
+        is shown to someone: it follows only links observed in that session.
+        """
         norm = normalize_entity_name(entity_name)
         if not norm:
             return []
         # max_hops bound must be in query statically for Neo4j
         mh = max(1, min(max_hops, 5))
         q = f"""
-        MATCH (e:Entity {{name: $name}})-[:RELATED_TO*1..{mh}]-(o:Entity)
-        WHERE e <> o
+        OPTIONAL MATCH (:Session {{id: $session_id}})-[:HAS_EPISODE]->(ep:Episode)
+        WITH collect(ep.id) AS own
+        MATCH (e:Entity {{name: $name}})-[rels:RELATED_TO*1..{mh}]-(o:Entity)
+        WHERE e <> o AND ($session_id IS NULL OR all(r IN rels WHERE
+            any(i IN coalesce(r.episode_ids, []) WHERE i IN own)))
         RETURN DISTINCT o.name AS name
         ORDER BY name
         """
         with self._driver.session() as session:
-            result = session.run(q, name=norm)
+            result = session.run(q, name=norm, session_id=session_id)
             return [r["name"] for r in result]
 
     def query_decisions_preferences(self, session_id: str) -> dict[str, list[str]]:
@@ -363,17 +390,29 @@ class Neo4jStore:
                coalesce(a.name, a.user_id, toString(a.id)) AS ka,
                type(rel) AS rel_type,
                coalesce(rel.count, 1) AS cnt,
+               coalesce(rel.episode_ids, []) AS episode_ids,
+               coalesce(rel.episode_counts, []) AS episode_counts,
+               [n IN [a, b] WHERE n:Episode | [n.id, n.session_id]] AS episodes,
                labels(b)[0] AS lb,
                coalesce(b.name, b.user_id, toString(b.id)) AS kb
         """
         edges: list = []
         labels: dict[str, str] = {}
+        episode_sessions: dict[int, str | None] = {}
         with self._driver.session() as session:
             for rec in session.run(q, names=names, task_ids=tids):
                 src = f"{rec['la']}:{rec['ka']}"
                 dst = f"{rec['lb']}:{rec['kb']}"
                 labels[src] = rec["la"]
                 labels[dst] = rec["lb"]
-                edges.append(Edge(src, rec["rel_type"], dst, int(rec["cnt"])))
-        return Neighborhood(edges=edges, labels=labels)
+                episode_sessions.update((i, sid) for i, sid in rec["episodes"])
+                evidence = tuple(
+                    zip(rec["episode_ids"], rec["episode_counts"], strict=True)
+                )
+                edges.append(
+                    Edge(src, rec["rel_type"], dst, int(rec["cnt"]), evidence=evidence)
+                )
+        return Neighborhood(
+            edges=edges, labels=labels, episode_sessions=episode_sessions
+        )
 

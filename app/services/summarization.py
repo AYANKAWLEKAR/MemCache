@@ -40,11 +40,12 @@ def summarize_conversation_ollama(
         logger.warning("summarization skipped: empty conversation")
         return None
 
+    # Instruction last: an overlong prompt loses its beginning, not its end.
     prompt = (
-        "Summarize the following conversation in 2-4 concise sentences. "
+        f"{text}\n\n"
+        "Summarize the conversation above in 2-4 concise sentences. "
         "Focus on facts, entities, decisions, and preferences. "
-        "Do not add bullet points unless essential.\n\n"
-        f"{text}"
+        "Do not add bullet points unless essential."
     )
 
     url = cfg.ollama_base_url.rstrip("/") + "/api/generate"
@@ -52,6 +53,7 @@ def summarize_conversation_ollama(
         "model": cfg.ollama_model,
         "prompt": prompt,
         "stream": False,
+        "options": {"num_ctx": cfg.summarization_num_ctx},
     }
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if (cfg.ollama_api_key or "").strip():

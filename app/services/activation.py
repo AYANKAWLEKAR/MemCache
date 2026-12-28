@@ -86,6 +86,9 @@ class Edge:
     rel: str
     dst: str
     count: int | None = 1
+    #: (episode id, observations) pairs behind `count`, for edges between shared
+    #: nodes. They say whose observations the count is made of.
+    evidence: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass
@@ -96,6 +99,8 @@ class Neighborhood:
     #: node id -> label ("Entity", "Episode", ...). Not needed for spreading;
     #: assembly uses it to decide how to render each activated node.
     labels: dict[str, str] = field(default_factory=dict)
+    #: episode id -> the session the graph files it under.
+    episode_sessions: dict[int, str | None] = field(default_factory=dict)
 
     def adjacency(self) -> dict[str, list[tuple[str, str, int | None]]]:
         """Undirected adjacency: node -> [(neighbor, rel, count)].

@@ -127,7 +127,7 @@ def test_retrieve_context_includes_graph_facts(monkeypatch):
         "decisions": ["Use Python for the backend service."],
         "preferences": ["Dark mode UI."],
     }
-    graph_store.query_related_entities.side_effect = lambda name, max_hops=2: ["acme corp", "python"] if name == "john" else []
+    graph_store.query_related_entities.side_effect = lambda name, max_hops=2, session_id=None: ["acme corp", "python"] if name == "john" else []
     monkeypatch.setattr("app.services.retrieval.Neo4jStore", lambda _driver: graph_store)
     monkeypatch.setattr("app.services.retrieval.api_services.get_neo4j_driver", lambda: object())
 
@@ -271,7 +271,7 @@ def test_relevant_facts_section_ordered_after_profile_before_episodes(monkeypatc
     # stubbed directly rather than re-mocking Neo4j/TaskStore/NER end to end.
     monkeypatch.setattr(
         "app.services.retrieval._format_profile_facts",
-        lambda user_id: (
+        lambda user_id, query_embedding: (
             ["User: Test User"],
             [{"type": "profile_identity", "tier": "L3", "details": {}}],
         ),

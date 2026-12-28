@@ -1,5 +1,6 @@
 """Per-session fact extraction via Ollama (mocked HTTP)."""
 
+import json
 import logging
 from unittest.mock import MagicMock, patch
 
@@ -580,3 +581,17 @@ def test_parse_facts_logs_warning_with_salvaged_count_on_truncated_json(caplog):
 
     assert facts == ["The user has a cat.", "The user owns an Instant Pot."]
     assert str(len(raw)) in caplog.text
+
+
+def test_parse_facts_drops_an_echo_of_the_prompts_own_date():
+    raw = json.dumps(
+        {
+            "facts": [
+                "The user's messages were from a conversation dated 2023-05-13.",
+                "The user had a conversation with a director on May 13.",
+            ]
+        }
+    )
+    assert parse_facts(raw, max_facts=5) == [
+        "The user had a conversation with a director on May 13."
+    ]

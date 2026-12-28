@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     # Summarization (Ollama)
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:3b"
+    # Ollama's own default (4096) truncated about 1 in 7 LongMemEval sessions.
+    summarization_num_ctx: int = 8192
     # Optional: sent as Authorization Bearer for hosted/custom gateways; local Ollama ignores it
     ollama_api_key: str = "dummy-ollama-api-key"
 
@@ -76,6 +78,11 @@ class Settings(BaseSettings):
     # happens in Python because ordering by a computed score in SQL would defeat
     # the IVFFlat index; this factor is the accuracy/cost dial for that trade.
     retrieval_overfetch_factor: int = 4
+
+    # Profile decisions and preferences shown per query, most relevant first.
+    # They accumulate across every session, so showing a fixed slice of them
+    # took about 40% of a 1,200-token context while rarely matching the question.
+    retrieval_max_profile_statements: int = 5
 
     # Task inference (L3 Task nodes). Candidate cap bounds the adjudication
     # prompt: with an unbounded open-task list the prompt outgrows the model and

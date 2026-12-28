@@ -72,6 +72,18 @@ _TITLE_PATTERNS = [
     ),
 ]
 
+#: Nouns that follow "I'm a ..." without naming a job.
+_NON_TITLE_HEADS = frozenset(
+    {
+        "beginner", "buff", "citizen", "dad", "enthusiast", "fan", "father",
+        "foodie", "gamer", "guy", "hobbyist", "lover", "member", "mom", "mother",
+        "newbie", "owl", "parent", "person", "vegan", "vegetarian", "woman", "man",
+    }
+)  # fmt: skip
+#: Quantities that open a mood or a duration ("a bit nervous", "a few months").
+_NON_TITLE_OPENERS = frozenset({"bit", "few", "little", "lot"})
+_TRAILING_ADVERB = re.compile(r"(?i)\s+(?:now|currently|here|too|myself|again)$")
+
 _ROLE_PATTERNS = [
     re.compile(r"(?i)\bmy role is\s+(?:an?\s+)?([a-z][a-z\s/-]{2,40}?)(?=[.,;!?\n]|$)"),
     re.compile(r"(?i)\bi'?m the\s+([a-z][a-z\s/-]{2,40}?)(?=[.,;!?\n]|\s+on\s|\s+for\s|$)"),
@@ -117,6 +129,59 @@ def _first_match(patterns: list[re.Pattern[str]], text: str):
     return None
 
 
+def _title_phrase(text: str, doc: Any, start: int, end: int) -> str:
+    """`text[start:end]` cut where it stops being a noun phrase.
+
+    Parts of speech decide the cut, so "nurse and my shifts" ends at "nurse"
+    while "research and development engineer" stays whole. A verb ends the
+    phrase only before a function word: "manager working on" is cut, but the
+    "learning" of "machine learning engineer" is not.
+    """
+    tokens = [t for t in doc if start <= t.idx < end]
+    for i, token in enumerate(tokens[1:], start=1):
+        following = tokens[i + 1].pos_ if i + 1 < len(tokens) else None
+        if (
+            token.pos_ in {"PRON", "DET", "AUX", "SCONJ"}
+            or (token.pos_ == "ADP" and token.lower_ != "of")
+            or (token.pos_ == "VERB" and following in {"ADP", "DET", "PRON", "ADV", "PART"})
+        ):
+            end = token.idx
+            break
+    phrase = re.sub(r"(?i)(?:\s+(?:and|but|so|of))+\s*$", "", text[start:end].strip())
+    return _TRAILING_ADVERB.sub("", phrase)
+
+
+def _is_job(title: str) -> bool:
+    words = title.lower().split()
+    if not words or words[0] in _NON_TITLE_OPENERS:
+        return False
+    if title.lower().endswith("member of technical staff"):
+        return True
+    # "director of engineering" is headed by the noun before "of", and each
+    # side of "film buff and writer" has a head of its own.
+    parts = title.lower().split(" of ")[0].split(" and ")
+    return not any(part.split()[-1] in _NON_TITLE_HEADS for part in parts if part.split())
+
+
+def _find_title(text: str, doc: Any) -> str | None:
+    """The first "I'm a ..." phrase that reads as a job.
+
+    Every match is tried rather than only the first, so "I'm a bit nervous"
+    does not hide a real title stated later in the same message.
+    """
+    for pattern in _TITLE_PATTERNS:
+        for match in pattern.finditer(text):
+            title = _title_phrase(text, doc, match.start(1), match.end(1))
+            overlapping = _spans_overlapping(
+                doc, match.start(1), match.start(1) + len(title)
+            )
+            if _is_job(title) and not any(
+                e.label_ in _NOT_TITLE_LABELS for e in overlapping
+            ):
+                return title
+    return None
+
+
 def extract_attributes(text: str, doc: Any) -> list[ExtractedAttribute]:
     """Infer profile attributes from one user message.
 
@@ -127,14 +192,9 @@ def extract_attributes(text: str, doc: Any) -> list[ExtractedAttribute]:
     """
     out: list[ExtractedAttribute] = []
 
-    title_match = _first_match(_TITLE_PATTERNS, text)
-    if title_match:
-        value = title_match.group(1).strip()
-        overlapping = _spans_overlapping(doc, title_match.start(1), title_match.end(1))
-        if value and not any(e.label_ in _NOT_TITLE_LABELS for e in overlapping):
-            out.append(
-                ExtractedAttribute("title", value, _CONFIDENCE["title"], text.strip())
-            )
+    title = _find_title(text, doc)
+    if title:
+        out.append(ExtractedAttribute("title", title, _CONFIDENCE["title"], text.strip()))
 
     # A sentence that reads as both a title and a role yields only the title, so
     # one utterance never writes two competing attributes.

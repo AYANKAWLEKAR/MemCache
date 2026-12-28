@@ -112,6 +112,16 @@ class TaskStore:
             record = session.run(q, task_id=task_id).single()
         return _row(record) if record else None
 
+    def owned_task_ids(self, user_id: str, task_ids: list[str]) -> set[str]:
+        """Which of these tasks this user pursues."""
+        q = """
+        MATCH (:UserProfile {user_id: $user_id})-[:PURSUES]->(t:Task)
+        WHERE t.id IN $task_ids
+        RETURN t.id AS id
+        """
+        with self._driver.session() as session:
+            return {r["id"] for r in session.run(q, user_id=user_id, task_ids=task_ids)}
+
     def list_open_tasks(self, user_id: str, *, limit: int) -> list[TaskRow]:
         """Open tasks for a user, most recently active first.
 

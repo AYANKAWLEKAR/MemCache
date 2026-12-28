@@ -318,3 +318,25 @@ def test_process_conversation_dedup_path_forwards_stored_facts(reset_worker_glob
     ef.assert_not_called()
     w3.assert_called_once()
     assert w3.call_args.kwargs["facts"] == ["The user has a cat."]
+
+
+def test_l3_takes_decisions_and_preferences_from_user_turns_only(reset_worker_globals):
+    """An assistant suggesting options is not the user deciding anything."""
+    messages = [
+        {"role": "user", "content": "We decided to use Rust. I prefer async standups."},
+        {"role": "assistant", "content": "We decided to use Go. I prefer daily calls."},
+    ]
+    doc = MagicMock()
+    doc.ents = []
+    with patch.object(worker_tasks, "Neo4jStore") as store_cls:
+        worker_tasks._write_l3(
+            MagicMock(),
+            session_id="s",
+            episode_id=7,
+            summary="x",
+            messages=messages,
+            nlp=MagicMock(return_value=doc),
+        )
+    store_cls.return_value.record_decisions_and_preferences.assert_called_once_with(
+        7, ["use Rust"], ["async standups"]
+    )

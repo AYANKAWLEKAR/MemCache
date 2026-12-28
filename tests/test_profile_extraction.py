@@ -143,3 +143,48 @@ def test_subset_rule_ignores_already_confirmed():
     from app.services.profile_extraction import subset_alias_candidates
 
     assert subset_alias_candidates(["dana whitfield"], ["dana whitfield"]) == []
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "a bit concerned about the wind",
+        "a bit preoccupied",
+        "a big fan of storytelling in general",
+        "a morning person",
+        "a beginner",
+        "a super funny person",
+        "a few months into my thirties",
+        "a huge film buff and actually stood in line",
+        "a big fan of jazz",
+        "a film buff and love noir",
+        "a member of the climbing club",
+    ],
+)
+def test_moods_and_hobbies_are_not_titles(phrase, nlp):
+    from app.services.profile_extraction import extract_attributes
+
+    text = f"I'm {phrase}."
+    assert "title" not in _by_key(extract_attributes(text, nlp(text)))
+
+
+@pytest.mark.parametrize(
+    ("text", "title"),
+    [
+        ("I'm a photographer.", "photographer"),
+        ("I'm a director of engineering.", "director of engineering"),
+        ("I'm an account executive now.", "account executive"),
+        ("I'm a bit nervous. I'm a therapist.", "therapist"),
+        ("I work as a senior data scientist.", "senior data scientist"),
+        ("I'm a machine learning engineer.", "machine learning engineer"),
+        ("I'm a research and development engineer.", "research and development engineer"),
+        ("I'm a vice president of sales and marketing.", "vice president of sales and marketing"),
+        ("I'm a product manager working on a chat app.", "product manager"),
+        ("I'm a nurse and my shifts are long.", "nurse"),
+        ("I'm a member of technical staff at OpenAI.", "member of technical staff"),
+    ],
+)
+def test_real_titles_are_extracted(text, title, nlp):
+    from app.services.profile_extraction import extract_attributes
+
+    assert _by_key(extract_attributes(text, nlp(text)))["title"] == title

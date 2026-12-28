@@ -65,13 +65,13 @@ def world(stack, monkeypatch):
         status="error",
         error="DuplicateColumn: user_id already exists",
     )
-    claim_tool_calls(engine, session_id=old_session, episode_id=episode_id)
+    claim_tool_calls(engine, session_id=old_session, episode_id=episode_id, user_id=uid)
 
     graph = Neo4jStore(driver)
     graph.upsert_session(old_session)
     graph.upsert_episode(old_session, episode_id, "alembic migration failed")
     graph.merge_entities(["ClickHouse", "alembic"], episode_id=episode_id)
-    graph.create_relationships([("ClickHouse", "alembic")] * 6)  # a well-worn link
+    graph.create_relationships([("ClickHouse", "alembic")] * 6, episode_id=episode_id)  # a well-worn link
     with driver.session() as s:
         s.run("MERGE (:UserProfile {user_id: $u})", u=uid)
         s.run(
@@ -154,3 +154,97 @@ def test_severed_spreading_removes_the_surface(world, monkeypatch):
     monkeypatch.setattr("app.services.retrieval.spread_activation", lambda *a, **k: {})
     r = retrieve_context(world["live"], "ok", 1500, user_id=world["uid"])
     assert not any(s["type"].startswith("proactive_") for s in r["sources"])
+
+
+def test_proactive_does_not_repeat_an_episode_already_shown(world, monkeypatch):
+    """The episode matches the query directly, so the graph walk must skip it."""
+    monkeypatch.setattr(
+        "app.services.retrieval._embed_query",
+        lambda _text: unit_embedding_384(primary_axis=300),
+    )
+    r = retrieve_context(world["live"], "ok", 1500, user_id=world["uid"])
+
+    assert r["context"].count("Ran the alembic migration") == 1
+    types = {s["type"] for s in r["sources"]}
+    assert "episode" in types
+    assert "proactive_episode" not in types
+
+
+def test_proactive_episodes_carry_their_date(world):
+    r = retrieve_context(world["live"], "ok", 1500, user_id=world["uid"])
+    today = f"{datetime.now(UTC):%Y-%m-%d}"
+    assert f"[{today}] Related episode {world['episode_id']}:" in r["context"]
+
+
+def test_proactive_does_not_repeat_a_statement_the_profile_shows(world):
+    from app.services.profile_store import ProfileStore
+
+    driver = create_driver_from_settings()
+    try:
+        Neo4jStore(driver).record_decisions_and_preferences(
+            world["episode_id"], ["use ClickHouse for telemetry"], []
+        )
+        ProfileStore(driver).promote_episode_facts(world["uid"], world["episode_id"])
+        r = retrieve_context(world["live"], "ok", 1500, user_id=world["uid"])
+    finally:
+        with driver.session() as s:
+            s.run(
+                "MATCH (:Episode {id: $e})-[:DECIDED]->(d) DETACH DELETE d",
+                e=world["episode_id"],
+            )
+        driver.close()
+    assert "User decision: use ClickHouse for telemetry" in r["context"]
+    assert "Related decision: use ClickHouse for telemetry" not in r["context"]
+
+
+def test_entities_inherited_from_the_task_do_not_pull_in_episodes(stack, world):
+    """Another episode that merely mentions something the current task touched
+    is not relevant unless the conversation mentions it too."""
+    from app.api import services as api_services
+    from app.services.task_store import TaskStore
+
+    engine, driver = stack
+    uid, graph, tasks = world["uid"], Neo4jStore(driver), TaskStore(driver)
+    entity = f"greekish-{uid}"
+    now = datetime.now(UTC)
+    ids = []
+    sessions = [world["old"], f"{uid}-elsewhere"]
+    for n, summary in enumerate(["Planned the task itself.", "Unrelated snack ideas."]):
+        with session_scope(engine) as s:
+            ids.append(
+                PostgresStore(s).insert_episode(
+                    session_id=sessions[n], summary=summary,
+                    embedding=unit_embedding_384(primary_axis=310 + n),
+                    start_time=now, end_time=now, metadata=None, user_id=uid,
+                )
+            )
+        graph.upsert_episode(sessions[n], ids[n], summary)
+        graph.merge_entities([entity], episode_id=ids[n])
+    tasks.link_episode(tasks.create_task(uid, "Plan the task"), episode_id=ids[0])
+    try:
+        quiet = retrieve_context(world["live"], "ok", 1500, user_id=uid)["context"]
+        assert "Planned the task itself." in quiet  # the task's own episode stays
+        assert "Unrelated snack ideas." not in quiet
+
+        # A strong inherited route does not hide an episode that has its own.
+        for _ in range(4):
+            graph.merge_entities([entity], episode_id=ids[0])
+        quiet = retrieve_context(world["live"], "ok", 1500, user_id=uid)["context"]
+        assert "Planned the task itself." in quiet
+        assert "Unrelated snack ideas." not in quiet
+
+        # The same entity counts once the conversation brings it up.
+        api_services.get_query_nlp()
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(
+                "app.services.graph_extraction.ner_entity_texts", lambda _doc: [entity]
+            )
+            loud = retrieve_context(world["live"], "ok", 1500, user_id=uid)["context"]
+        assert "Unrelated snack ideas." in loud
+    finally:
+        with driver.session() as s:
+            s.run("MATCH (e:Entity {name: $n}) DETACH DELETE e", n=entity.lower())
+            s.run(
+                "MATCH (se:Session {id: $s})-[:HAS_EPISODE]->(ep) DETACH DELETE se, ep",
+                s=sessions[1],
+            )

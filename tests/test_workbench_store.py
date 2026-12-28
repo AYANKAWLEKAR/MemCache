@@ -314,19 +314,19 @@ def test_claim_links_only_unlinked_and_second_claim_returns_nothing(engine, ids)
         status="ok",
     )
 
-    claimed = claim_tool_calls(engine, session_id=ids["session"], episode_id=ep1)
+    claimed = claim_tool_calls(engine, session_id=ids["session"], episode_id=ep1, user_id=ids["user"])
     assert {r.id for r in claimed} == {a.id, b.id}
     assert all(r.episode_id == ep1 for r in claimed)
     assert all(r.task_id is None for r in claimed)  # no task given, none invented
 
     # Everything is linked now; a second claim finds nothing.
-    assert claim_tool_calls(engine, session_id=ids["session"], episode_id=ep2) == []
+    assert claim_tool_calls(engine, session_id=ids["session"], episode_id=ep2, user_id=ids["user"]) == []
 
     # A call recorded after the first claim attaches to the later episode only.
     c = record_tool_call(
         engine, session_id=ids["session"], user_id=ids["user"], tool_name="test", status="ok"
     )
-    claimed2 = claim_tool_calls(engine, session_id=ids["session"], episode_id=ep2)
+    claimed2 = claim_tool_calls(engine, session_id=ids["session"], episode_id=ep2, user_id=ids["user"])
     assert {r.id for r in claimed2} == {c.id}
 
     rows = {r.id: r for r in recent_tool_calls(engine, session_id=ids["session"])}
@@ -357,7 +357,7 @@ def test_claim_backfills_task_id_only_where_null(engine, ids):
     claimed = {
         r.id: r
         for r in claim_tool_calls(
-            engine, session_id=ids["session"], episode_id=ep, task_id=ids["task_other"]
+            engine, session_id=ids["session"], episode_id=ep, user_id=ids["user"], task_id=ids["task_other"]
         )
     }
     assert set(claimed) == {pinned.id, floating.id}

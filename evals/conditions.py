@@ -147,7 +147,7 @@ class NaiveRagCondition:
         # The live turns also join the ranking query: memcache's retrieval
         # seeds its graph walk from the same recent turns, so both capped
         # conditions rank against the same information.
-        query_text = probe.question + ("\n" + "\n".join(live) if live else "")
+        query_text = probe.search_text + ("\n" + "\n".join(live) if live else "")
         vectors = self.embed_fn([text for _, _, text in docs])
         query_vec = self.embed_fn([query_text])[0]
         scored = sorted(
@@ -214,7 +214,9 @@ class MemcacheCondition:
             session_id = run.fact_session_id(probe.probe_from_session)
         else:
             session_id = f"{run.user_id}-probe-{probe_index}"
-        response = self.retrieve_fn(session_id, run.user_id, probe.question, self.max_tokens)
+        response = self.retrieve_fn(
+            session_id, run.user_id, probe.search_text, self.max_tokens
+        )
         warnings = tuple(response.get("warnings", ()))
         if response.get("status") not in (None, "ok"):
             warnings = (f"retrieval status: {response.get('status')}",) + warnings

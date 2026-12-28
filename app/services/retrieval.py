@@ -11,10 +11,15 @@ import tiktoken
 from app.api import services as api_services
 from app.config import settings
 from app.db.postgres import session_scope
-from app.services.activation import spread_activation
+from app.services.activation import Neighborhood, spread_activation
 from app.services.neo4j_store import GraphEntityRow, Neo4jStore
 from app.services.postgres_store import EpisodeSearchResult, FactSearchResult, PostgresStore
-from app.services.proactive import assemble_activated, build_seeds, explain_path
+from app.services.proactive import (
+    assemble_activated,
+    build_seeds,
+    explain_path,
+    restrict_to_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +50,27 @@ def _embed_query(text: str) -> list[float]:
     model = api_services.get_query_embedder()
     vector = model.encode(text, normalize_embeddings=True)
     return [float(x) for x in vector.tolist()]
+
+
+def _most_relevant(
+    statements: list[str], query_embedding: list[float] | None, *, limit: int
+) -> list[str]:
+    """The `limit` statements closest to the query, best first.
+
+    There is no similarity floor: a generic question ("what do you know about
+    me?") resembles no statement in particular and should still get some.
+    Without an embedding the first ones are kept.
+    """
+    if query_embedding is None or len(statements) <= limit:
+        return statements[:limit]
+    vectors = api_services.get_query_embedder().encode(
+        statements, normalize_embeddings=True
+    )
+    scores = [
+        sum(a * b for a, b in zip(vector, query_embedding)) for vector in vectors.tolist()
+    ]
+    ranked = sorted(range(len(statements)), key=lambda i: scores[i], reverse=True)
+    return [statements[i] for i in ranked[:limit]]
 
 
 def _format_recent_messages(messages: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
@@ -137,7 +163,7 @@ def _format_episode_hits(
             end_time = end_time.replace(tzinfo=UTC)
         age_days = max(0.0, (reference - end_time).total_seconds() / 86400.0)
 
-        lines.append(f"Episode {hit.id}: {hit.summary}")
+        lines.append(f"[{hit.start_time:%Y-%m-%d}] Episode {hit.id}: {hit.summary}")
         sources.append(
             _source(
                 "episode",
@@ -193,6 +219,7 @@ def _format_graph_facts(
     entities: list[GraphEntityRow],
     decisions_preferences: dict[str, list[str]],
     graph_store: Neo4jStore,
+    session_id: str,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     lines: list[str] = []
     sources: list[dict[str, Any]] = []
@@ -203,7 +230,9 @@ def _format_graph_facts(
         sources.append(_source("graph_entity", name=entity.name))
 
     for entity in _focus_entities(query, entities):
-        related = graph_store.query_related_entities(entity.name, max_hops=2)
+        related = graph_store.query_related_entities(
+            entity.name, max_hops=2, session_id=session_id
+        )
         if not related:
             continue
         lines.append(f"Related to {entity.display_name or entity.name}: {', '.join(related[:5])}")
@@ -228,8 +257,10 @@ def _format_graph_facts(
     return lines[: settings.retrieval_max_graph_facts], sources[: settings.retrieval_max_graph_facts]
 
 
-def _format_profile_facts(user_id: str) -> tuple[list[str], list[dict[str, Any]]]:
-    """Identity, attributes, and profile-scoped decisions/preferences.
+def _format_profile_facts(
+    user_id: str, query_embedding: list[float] | None
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Identity, attributes, and the decisions/preferences relevant to the query.
 
     These are not session-scoped, which is what lets a fresh session know who it
     is talking to.
@@ -285,17 +316,13 @@ def _format_profile_facts(user_id: str) -> tuple[list[str], list[dict[str, Any]]
             )
         )
 
-    for decision in store.get_profile_decisions(user_id)[
-        : settings.retrieval_max_graph_facts
-    ]:
-        lines.append(f"User decision: {decision}")
-        sources.append(_source("profile_decision", user_id=user_id, text=decision))
-
-    for preference in store.get_profile_preferences(user_id)[
-        : settings.retrieval_max_graph_facts
-    ]:
-        lines.append(f"User preference: {preference}")
-        sources.append(_source("profile_preference", user_id=user_id, text=preference))
+    kinds = {text: "preference" for text in store.get_profile_preferences(user_id)}
+    kinds |= {text: "decision" for text in store.get_profile_decisions(user_id)}
+    for text in _most_relevant(
+        list(kinds), query_embedding, limit=settings.retrieval_max_profile_statements
+    ):
+        lines.append(f"User {kinds[text]}: {text}")
+        sources.append(_source(f"profile_{kinds[text]}", user_id=user_id, text=text))
 
     return lines, sources
 
@@ -347,8 +374,13 @@ def _format_proactive_context(
     session_id: str,
     query: str,
     recent_messages: list[dict[str, Any]],
+    already_shown: list[dict[str, Any]],
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Light the graph from what the conversation *surfaced* and render what glows.
+
+    `already_shown` holds the sources of the episode and profile sections.
+    Episodes and statements found there are skipped, so their place goes to
+    something the document lacks.
 
     Seeds: entities in the recent L1 messages + the query (live, 1.0), plus
     entities the active Task touches (inherited, lower). Aliases collapse to
@@ -416,6 +448,26 @@ def _format_proactive_context(
     neighborhood = graph.fetch_neighborhood(
         entity_seed_names, task_ids=task_seed_ids, radius=settings.proactive_fetch_radius
     )
+    # Entities connect every user who mentioned them, so cut the neighborhood
+    # down to this user's part before anything spreads.
+    engine = api_services.get_postgres_engine()
+    fetched_tasks = [
+        node_id.partition(":")[2]
+        for node_id, label in neighborhood.labels.items()
+        if label == "Task"
+    ]
+    with session_scope(engine) as sess:
+        visible_episodes = PostgresStore(sess).visible_episode_ids(
+            neighborhood.episode_sessions,
+            session_id=session_id,
+            user_id=user_id,
+        )
+    neighborhood = restrict_to_user(
+        neighborhood,
+        user_id=user_id,
+        episode_ids=visible_episodes,
+        task_ids=task_store.owned_task_ids(user_id, fetched_tasks),
+    )
     result = spread_activation(
         neighborhood,
         seeds=seeds,
@@ -424,13 +476,39 @@ def _format_proactive_context(
     )
     nodes = assemble_activated(neighborhood, result.scores, seeds=seeds)
 
+    # Entities the active task touched but this conversation has not mentioned.
+    # Sharing one of them with the task does not make an episode relevant, so
+    # an episode needs a route from the conversation, or one from the task that
+    # avoids them.
+    inherited = {f"Entity:{n}" for n in task_entities} - {f"Entity:{n}" for n in live}
+    without_inherited = Neighborhood(
+        edges=[e for e in neighborhood.edges if not {e.src, e.dst} & inherited]
+    )
+    relevant: set[str] = set()
+    for graph_part, starts in (
+        (neighborhood, {n for n in seeds if n not in inherited and n not in task_nodes}),
+        (without_inherited, set(task_nodes)),
+    ):
+        relevant |= spread_activation(
+            graph_part,
+            seeds={n: score for n, score in seeds.items() if n in starts},
+            floor=settings.proactive_activation_floor,
+            decay=settings.proactive_decay_per_hop,
+        ).scores.keys()
+
     # 5. Hydrate + render, ranked by activation, seeds themselves skipped
     #    (they are already in the conversation — restating them is noise).
     lines: list[str] = []
     sources: list[dict[str, Any]] = []
-    engine = api_services.get_postgres_engine()
+    shown = [s["details"] for s in already_shown]
+    shown_episodes = {f"Episode:{d['episode_id']}" for d in shown if "episode_id" in d}
+    shown_texts = {d["text"] for d in shown if "text" in d}
     for node in nodes:
         if node.is_seed or len(lines) >= settings.proactive_max_items:
+            continue
+        if node.node_id in shown_episodes:
+            continue
+        if node.label == "Episode" and node.node_id not in relevant:
             continue
         path = explain_path(result.parents, target=node.node_id, seeds=seeds)
         path_str = " -> ".join(
@@ -455,7 +533,8 @@ def _format_proactive_context(
                 if row is None:
                     continue
                 summary, ep_session = row.summary, row.session_id
-            lines.append(f"Related episode {eid}: {summary}")
+                ep_date = f"{row.start_time:%Y-%m-%d}"
+            lines.append(f"[{ep_date}] Related episode {eid}: {summary}")
             sources.append(_source("proactive_episode", episode_id=eid,
                                    session_id=ep_session, via=path_str, **common))
         elif node.label == "ToolCall":
@@ -465,6 +544,13 @@ def _format_proactive_context(
                 continue
             call = get_tool_call(engine, tcid)
             if call is None:
+                continue
+            if call.user_id not in (None, user_id) and call.session_id != session_id:
+                # Made by someone else in a session this user also took part in.
+                continue
+            if call.episode_id not in visible_episodes and call.session_id != session_id:
+                # The row is not the call this node was created for: Postgres
+                # was reset and has reused the id.
                 continue
             head = (call.error or call.output or "").strip().splitlines()[:1]
             detail = head[0] if head else ""
@@ -488,7 +574,7 @@ def _format_proactive_context(
                 rec = sess.run(
                     f"MATCH (n:{node.label} {{id: $id}}) RETURN n.text AS text", id=node.key
                 ).single()
-            if rec and rec["text"]:
+            if rec and rec["text"] and rec["text"] not in shown_texts:
                 lines.append(f"Related {node.label.lower()}: {rec['text']}")
                 sources.append(_source(f"proactive_{node.label.lower()}", text=rec["text"],
                                        via=path_str, **common))
@@ -518,20 +604,23 @@ def _merge_sections(
         if not lines:
             continue
         kept_lines: list[str] = []
-        for index, line in enumerate(lines):
+        kept_sources: list[dict[str, Any]] = []
+        for line, source in zip(lines, section_sources):
             candidate_section = f"{title}:\n" + "\n".join(kept_lines + [line])
             candidate_document = "\n\n".join(chosen_sections + [candidate_section])
             if _count_tokens(candidate_document) > max_tokens:
+                # One long line must not cost the shorter ones after it.
                 truncated = True
-                break
+                continue
             kept_lines.append(line)
+            kept_sources.append(source)
 
         if not kept_lines:
             truncated = True
             continue
 
         chosen_sections.append(f"{title}:\n" + "\n".join(kept_lines))
-        chosen_sources.extend(section_sources[: len(kept_lines)])
+        chosen_sources.extend(kept_sources)
 
     return "\n\n".join(chosen_sections), chosen_sources, truncated
 
@@ -629,6 +718,25 @@ def retrieve_context(
             overall_status = "degraded"
             warnings.append("Fact retrieval unavailable; returning partial context")
 
+    profile_lines: list[str] = []
+    profile_sources: list[dict[str, Any]] = []
+    failure_lines: list[str] = []
+    failure_sources: list[dict[str, Any]] = []
+    if user_id:
+        try:
+            profile_lines, profile_sources = _format_profile_facts(
+                user_id, query_embedding
+            )
+        except Exception:
+            overall_status = "degraded"
+            warnings.append("Profile retrieval unavailable; returning partial context")
+        try:
+            failure_lines, failure_sources = _format_known_failures(user_id)
+        except Exception:
+            overall_status = "degraded"
+            warnings.append("Workbench retrieval unavailable; returning partial context")
+
+    # Last, so it can leave out whatever the sections above already show.
     graph_lines: list[str] = []
     graph_sources: list[dict[str, Any]] = []
     try:
@@ -639,6 +747,7 @@ def retrieve_context(
                 session_id=session_id,
                 query=query,
                 recent_messages=recent_messages,
+                already_shown=episode_sources + profile_sources,
             )
         else:
             # No identity to scope by: fall back to session-locked graph facts.
@@ -650,6 +759,7 @@ def retrieve_context(
                 entities,
                 decisions_preferences,
                 graph_store,
+                session_id,
             )
     except Exception:
         # Degrade, never fail — but never silently either. A swallowed
@@ -657,22 +767,6 @@ def retrieve_context(
         logger.exception("graph/proactive retrieval failed; degrading")
         overall_status = "degraded"
         warnings.append("Neo4j retrieval unavailable; returning partial context")
-
-    profile_lines: list[str] = []
-    profile_sources: list[dict[str, Any]] = []
-    failure_lines: list[str] = []
-    failure_sources: list[dict[str, Any]] = []
-    if user_id:
-        try:
-            profile_lines, profile_sources = _format_profile_facts(user_id)
-        except Exception:
-            overall_status = "degraded"
-            warnings.append("Profile retrieval unavailable; returning partial context")
-        try:
-            failure_lines, failure_sources = _format_known_failures(user_id)
-        except Exception:
-            overall_status = "degraded"
-            warnings.append("Workbench retrieval unavailable; returning partial context")
 
     # Profile sits directly after recent conversation so identity survives
     # truncation ahead of older episodes.

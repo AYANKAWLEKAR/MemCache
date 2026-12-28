@@ -35,6 +35,8 @@ class _Pairs(list):
 # Matches a complete, well-formed JSON string literal (quotes included), so a
 # truncated trailing literal with no closing quote is never matched.
 _STRING_LITERAL_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
+# The instruction's own wording, which the model sometimes returns as a fact.
+_PROMPT_ECHO_RE = re.compile(r"(?i)\bconversation dated\b")
 _FACTS_KEY_RE = re.compile(r'"facts"\s*:')
 
 
@@ -69,7 +71,7 @@ def _normalize_facts(strings: Iterable[str], *, max_facts: int) -> list[str]:
     for text in strings:
         text = text.replace("\x00", "")
         fact = " ".join(text.split())
-        if len(fact) < 3:
+        if len(fact) < 3 or _PROMPT_ECHO_RE.search(fact):
             continue
         key = fact.casefold()
         if key in seen:
