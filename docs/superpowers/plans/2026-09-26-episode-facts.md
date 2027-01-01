@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3, SQLAlchemy + pgvector, Neo4j driver, Celery (eager in tests and evals), httpx to Ollama, sentence-transformers, pytest.
 
-Background measurements (session scratchpad, `facts_scope_results.json`): user-turn-only extraction kept the answer in 40/54 answer-bearing sessions on qwen2.5:3b and 53/54 on qwen3:14b with `think: false`; searching extracted facts ranked every extracted answer fact in the top 5 at similarity 0.34 to 0.85; qwen2.5:3b JSON output repeated keys in 46/54 sessions, so plain `json.loads` silently drops facts.
+Background measurements (the raw results were not kept in the repository): user-turn-only extraction kept the answer in 40/54 answer-bearing sessions on qwen2.5:3b and 53/54 on qwen3:14b with `think: false`; searching extracted facts ranked every extracted answer fact in the top 5 at similarity 0.34 to 0.85; qwen2.5:3b JSON output repeated keys in 46/54 sessions, so plain `json.loads` silently drops facts.
 
 ## Global Constraints
 

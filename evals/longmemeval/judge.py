@@ -1,6 +1,7 @@
 """The benchmark's official answer-correctness judge, run locally.
 
-Templates are verbatim from LongMemEval's evaluate_qa.py. The official
+Templates are verbatim from LongMemEval's evaluate_qa.py (MIT licence, see
+THIRD_PARTY_NOTICES.md). The official
 parser accepts any response containing "yes"; this parser is stricter in
 one way only: a response containing neither "yes" nor "no" raises
 JudgeParseError so an off-script judge is recorded as an error rather
