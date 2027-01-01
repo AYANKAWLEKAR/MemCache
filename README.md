@@ -43,6 +43,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python -m spacy download en_core_web_sm
 ollama pull qwen2.5:3b
+ollama pull qwen3:14b   # facts; see FACT_EXTRACTION_MODEL and FACT_EXTRACTION_ENABLED
 ```
 
 Run the API, and run the worker in a second terminal:
@@ -102,16 +103,17 @@ The agent calls `POST /memory/ingest` with the turns of a conversation. The API 
 
 1. An Ollama model (`qwen2.5:3b` by default, running locally) writes a summary of the conversation.
 2. The summary is embedded with a MiniLM sentence-transformer model and inserted into L2 as an episode owned by the user.
-3. spaCy, a natural language processing library, extracts named entities from the text. Entities, decisions, and preferences become nodes and edges in the L3 graph.
-4. The user profile is resolved. Names, titles, and locations are recorded only from stated evidence, and a value the user set explicitly always overrides an inferred one. Aliases are linked by a subset rule, so that "Dana" can attach to "Dana Whitfield".
-5. A second, JSON-only model call decides whether the conversation starts a new goal, continues an existing one, or completes one.
-6. Tool calls recorded in the session that are not yet attached to an episode are attached to the new one and inherit its goal.
+3. A second Ollama model (`qwen3:14b` by default) lists the facts the user stated, such as a date, a price or a name. Each one is embedded and stored in L2 beside the episode, because a summary leaves such details out.
+4. spaCy, a natural language processing library, extracts named entities from the text. Entities, decisions, and preferences become nodes and edges in the L3 graph.
+5. The user profile is resolved. Names, titles, and locations are recorded only from stated evidence, and a value the user set explicitly always overrides an inferred one. Aliases are linked by a subset rule, so that "Dana" can attach to "Dana Whitfield".
+6. A further, JSON-only model call decides whether the conversation starts a new goal, continues an existing one, or completes one.
+7. Tool calls recorded in the session that are not yet attached to an episode are attached to the new one and inherit its goal.
 
-Steps 4 through 6 are additive by contract. If the model is unreachable, returns malformed JSON, or names a goal that does not exist, the step is skipped and logged, and the ingest still succeeds. The single exception is identity ambiguity. If an alias could belong to two different people, the API returns HTTP 409 rather than guessing, because a wrong guess would silently merge two users' histories.
+Step 3 and steps 5 through 7 are additive by contract. If the model is unreachable, returns malformed JSON, or names a goal that does not exist, the step is skipped and logged, and the ingest still succeeds. The single exception is identity ambiguity. If an alias could belong to two different people, the API returns HTTP 409 rather than guessing, because a wrong guess would silently merge two users' histories.
 
 ### How memory is read
 
-The agent calls `POST /memory/retrieve` with a query. The response is one context document assembled from all four tiers: the recent turns, the user profile with the current goal, known failures, semantically similar episodes from the user's full history, and related graph facts. Every line carries provenance: the tier it came from, the ids involved, and the scores that selected it, so nothing in the document is unattributable.
+The agent calls `POST /memory/retrieve` with a query. The response is one context document assembled from all four tiers: the recent turns, the user profile with the current goal, the stored facts most similar to the query, known failures, semantically similar episodes from the user's full history, and related graph facts. Every line carries provenance: the tier it came from, the ids involved, and the scores that selected it, so nothing in the document is unattributable.
 
 Two mechanisms distinguish this from a standard retrieval pipeline.
 
@@ -133,7 +135,7 @@ Numeric choices in the system were calibrated rather than picked. The similarity
 
 The example above is one anecdote. The repository also ships a reproducible evaluation (`scripts/run_eval.py`, design in `docs/superpowers/specs/2026-09-15-memory-eval-design.md`) that measures MemCache against the two realistic alternatives: an agent whose context carries the complete transcript of every prior session, and naive RAG, meaning plain vector search over raw turns with the same embedding model and the same 1,200-token budget MemCache uses, but no summarization, graph, or profile. Four scenario families exercise all four tiers; each run ingests 10, 25, or 50 sessions of history (fact-bearing sessions buried early under fixed distractor conversations), and each cell aggregates five repetitions with the same answering model (`qwen3:4b`, temperature 0, identical prompt template) under four conditions that share identical seeded content.
 
-Results from the stage 2 run (2026-09-18, 58 repetitions; raw data and per-family tables in `evals/results/`):
+Results from the stage 2 run (2026-09-18, 58 repetitions; raw data and per-family tables in `evals/results/`). It predates fact extraction and the current fact selection:
 
 | Condition | Coverage @ 10 sessions | Tokens @ 10 | Coverage @ 25 | Tokens @ 25 | Coverage @ 50 | Tokens @ 50 |
 |---|---|---|---|---|---|---|
@@ -144,12 +146,73 @@ Results from the stage 2 run (2026-09-18, 58 repetitions; raw data and per-famil
 
 Coverage is the fraction of planted facts present in the answer, matched deterministically; no judge model is involved. Retrieval recall, the same check applied to the retrieved context before the model answers, is reported for both capped conditions and is what separates retrieval quality from generation quality. Four observations, including the unflattering one:
 
-- **Structure beats similarity at the same budget.** Naive RAG competes at MemCache's exact token cap with the exact embedding model and still loses about 20 points of coverage once history grows. The mechanism is visible at the retrieval level: in goal lineage at 50 sessions, RAG's retrieval recall is 50 percent, because no similarity between the question and the raw turns connects the current task to the root goal it serves, while MemCache retrieves the goal lineage as an explicit line, 100 percent recall at every size.
-- **The full transcript underperforms both.** It contains every fact by construction, yet the model loses facts in thousands of tokens of history, and its answer latency grows with history while the capped conditions stay flat.
+- **MemCache covers more than naive RAG on these scenarios once history grows.** At 25 and 50 sessions, with the same token cap and the same embedding model, naive RAG covers about 20 points less. The mechanism is visible at the retrieval level: in goal lineage at 50 sessions, RAG's retrieval recall is 50 percent, because no similarity between the question and the raw turns connects the current task to the root goal it serves, while MemCache retrieves the goal lineage as an explicit line, 100 percent recall at every size.
+- **The full transcript covers less than MemCache at every size.** It contains every fact by construction, yet the model loses facts in thousands of tokens of history. It covers less than naive RAG at 10 sessions and more at 25 and 50. Its mean answer latency grows from 27 to 65 seconds between 10 and 50 sessions, while MemCache's stays between 22 and 25 seconds.
 - **Cost.** MemCache reaches its coverage from 388 to 614 tokens of context: about half of RAG's budget (RAG always fills its cap) and 6 to 23 times less than the transcript.
-- **The known loss stays a loss.** In passing mention at 50 sessions, RAG answers at 100 percent where MemCache answers at 80 percent, with both retrievals at 100 percent recall: the answering model repeats the fact more reliably from RAG's raw-turn excerpts than from MemCache's structured document. The eval keeps this visible rather than averaged away.
+- **The known loss stays a loss.** In passing mention, RAG answers at 100 percent where MemCache answers at 60 percent at 25 sessions and 80 percent at 50, with both retrievals at 100 percent recall: the answering model repeats the fact more reliably from RAG's raw-turn excerpts than from MemCache's structured document. The eval keeps this visible rather than averaged away.
 
 Operational footnote for reproducers: one cell (failure recall at 50 sessions) has 3 repetitions instead of 5, because the Ollama server degraded after roughly 30 hours of continuous load and the final two repetitions were abandoned rather than measured against a crawling backend; the report's Runs column records this, and two retrievals truncated to the token cap are listed individually.
+
+On [LongMemEval](https://github.com/xiaowu0162/LongMemEval), a public benchmark of questions about long chat histories, the order was the opposite: MemCache answered 38 percent of 50 sampled questions and naive RAG 60 percent (`evals/results/longmemeval-2026-09-21.md`). That run predates fact extraction, and no complete run has been made since.
+
+## Agent comparison: MemoryArena group travel
+
+`scripts/run_memoryarena.py` compares MemCache with three naive agents on the group travel tasks of [MemoryArena](https://arxiv.org/abs/2602.16313), a public benchmark whose later tasks depend on what was decided in earlier ones. Each traveller joins a trip with requests such as "for dinner on the second day, I want to join Rebecca". In the full comparison all four agents are the same LangGraph graph (`agents/graph.py`) with the same model, prompt, and lookup tools. Only the memory differs:
+
+| Agent | What it recalls |
+|---|---|
+| `no_memory` | Nothing |
+| `full_history` | Every earlier session in full |
+| `vector_search` | The most similar passages, up to the token budget |
+| `memcache` | The context document from `POST /memory/retrieve`, up to the same budget |
+
+The recall check sends each request directly to the four memories. It runs no agent or answering model and costs nothing. It asks whether the recalled text holds the earlier choices a request depends on, tied to the right person:
+
+```bash
+.venv/bin/python scripts/run_memoryarena.py --per-length 1
+```
+
+The full comparison plans the trips and scores them. A Claude model requires a spending limit; a local Ollama model does not:
+
+```bash
+.venv/bin/python scripts/run_memoryarena.py --model claude-opus-5-6 --per-length 1 --max-usd 20
+.venv/bin/python scripts/run_memoryarena.py --model qwen3:14b --per-length 1
+```
+
+Reports are written to `evals/results/`. They are not comparable with the paper's table; each report lists the differences. The dataset is by He et al., licensed CC-BY-4.0, and is downloaded on first use.
+
+Recall check of 2027-01-01, twelve trips, 81 travellers, 288 needed choices:
+
+| Agent | Needed choices recalled | Recalled tokens |
+|---|---|---|
+| `full_history` | 100% | 2,063 |
+| `memcache` (2,000-token cap) | 72% to 73% | 1,730 |
+| `vector_search` (2,000-token cap) | 65% | 1,470 |
+| `no_memory` | 0% | 0 |
+
+MemCache's lead over `vector_search` is 5 percentage points with a 95% interval of -1 to +11, so twelve trips do not show that it is ahead. For the 37 travellers whose history was longer than the cap, MemCache recalled 61% to 63% and `vector_search` 47%. A cell with two figures is a range, because some lines name several travellers and the scorer cannot tell whose choice they describe.
+
+- **Change.** Earlier versions returned at most 15 facts and kept the oldest when the cap was reached. On the same stored facts that selection recalls 21% to 26%. MemCache now fills the room left in its context with the most similar facts and searches each line of a request.
+- **Trips used for tuning.** Three of the twelve trips were used to choose the new settings. On the other nine, MemCache recalls 70% to 71% and vector search 65%.
+- **A stronger baseline.** `vector_search` searches with the whole request, as a simple agent would. If it takes the best passages for each line of the request in turn, it recalls 81%. MemCache is therefore not ahead of every form of similarity search.
+- **Not measured.** The full comparison with an answering model has not been run, so these figures describe recall and not the quality of the plans.
+
+The measurements are in `docs/superpowers/plans/2026-12-30-memoryarena-and-tutor.md`.
+
+## Application tutor
+
+The tutor is a college application adviser that a student chats with over several sessions. Every message goes to two agents, one with a naive memory and one with MemCache, and both replies appear side by side with the number of tokens each agent recalled. Ending a session files it, and the next session starts with no transcript, so each agent knows only what its memory kept. An example student with three past sessions is included.
+
+```bash
+.venv/bin/python -m tutor.server                      # http://127.0.0.1:8502
+.venv/bin/python -m tutor.server --model qwen3:14b    # local model, no cost
+```
+
+It uses Claude when `ANTHROPIC_API_KEY` is set in the shell or in `.env`, and local Ollama otherwise. Claude spending stops at `--max-usd`, 5 dollars per run by default. Conversations are kept in `tutor/data/` on this machine. The server accepts local connections only and has no accounts.
+
+The example student's whole history is about 860 tokens, so vector search can return all of it, and in a trial with `qwen3:14b`, before the current fact selection, MemCache gave the less complete answer to two of the three example questions. The notes under each reply show what each agent was given.
+
+Both programs need the docker-compose stack and the Ollama models MemCache uses.
 
 ## Demo frontend
 
@@ -187,14 +250,14 @@ All routes authenticate with an `X-API-Key` header.
 
 ## Testing
 
-The suite contains 312 tests. The full suite runs against the live stack and holds green across repeated runs.
+The full suite runs against the live stack and holds green across repeated runs.
 
 ```bash
-pytest -m "not integration"   # fast, no Docker required
+pytest -m "not integration and not agentic"   # fast, no Docker required
 pytest                        # full: live Redis, PostgreSQL, Neo4j, and Ollama
 ```
 
-CI runs the fast suite and `ruff check app tests` on every push and pull request.
+CI runs the fast suite and `ruff check app tests agents tutor evals scripts` on every push and pull request.
 
 Aspects of the test design worth noting:
 
@@ -207,7 +270,7 @@ Aspects of the test design worth noting:
 The repository records its decisions and their trade-offs:
 
 - `docs/superpowers/specs/` contains one design document per subsystem, each recording the alternatives that were rejected.
-- `steps taken/` contains the original ten-defect audit, a log of obstacles and decisions, and a review that lists the open weaknesses: entity extraction is a small spaCy model plus regexes with measured limits, the recency half-life and over-fetch factor are acknowledged guesses, IVFFlat index creation is still manual, and claim-based tool attribution assumes sequential sessions.
+- `steps taken/` contains a log of obstacles and decisions, and a review that lists the open weaknesses: entity extraction is a small spaCy model plus regexes with measured limits, the recency half-life and over-fetch factor are acknowledged guesses, IVFFlat index creation is still manual, and claim-based tool attribution assumes sequential sessions.
 
 ## Configuration
 
@@ -217,6 +280,11 @@ All settings are environment variables (`app/config.py`). The consequential ones
 |----------|---------|---------|
 | `OLLAMA_MODEL` | `qwen2.5:3b` | Model for summarization and goal adjudication |
 | `RETRIEVAL_SIMILARITY_THRESHOLD` | `0.25` | Minimum similarity for L2 recall; calibrated, and must be retuned if the embedding model changes |
+| `FACT_EXTRACTION_MODEL` | `qwen3:14b` | Model that lists facts; `FACT_EXTRACTION_ENABLED=false` turns it off |
+| `RETRIEVAL_MAX_FACTS` | `15` | Most facts placed ahead of failures, episodes and the graph; `0` turns facts off |
+| `RETRIEVAL_FACT_SIMILARITY_THRESHOLD` | `0.25` | Minimum similarity for those facts |
+| `RETRIEVAL_EXTRA_FACT_SIMILARITY_THRESHOLD` | `0.15` | Minimum similarity for the further facts that fill the room other sections leave; a value above `1` turns them off |
+| `FACT_EXTRACTION_NUM_PREDICT` / `FACT_EXTRACTION_MAX_FACTS` | `2048` / `60` | Output tokens and facts kept for each session; a warning is logged when either limit cuts facts |
 | `RETRIEVAL_RECENCY_HALF_LIFE_DAYS` | `30` | Half-life for episode recency ranking |
 | `TASK_CANDIDATE_LIMIT` | `20` | Open goals shown to the adjudicator |
 | `TASK_PLACEMENT_ENABLED` | on | Kill switch for goal-tree placement |
