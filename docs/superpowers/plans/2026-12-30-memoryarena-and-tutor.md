@@ -261,6 +261,26 @@ all twelve, the lead over plain vector search is 5 percentage points (95% interv
   the user has 300 facts, and 6 ms and 19 ms with 10,000. Before T5, 15 facts took 4 ms and
   6 ms.
 
+### The project's own scenarios after T5
+
+One repetition per row, real local models, temporary databases. Each scenario was stored
+once and read by the earlier and the current selection. Both answered every question
+correctly and both contexts held every planted fact.
+
+| Scenario | Sessions | Tokens before | Tokens after |
+|---|---:|---:|---:|
+| Failure recall | 10 | 422 | 594 |
+| Identity and preferences | 10 | 874 | 1,191 |
+| Goal lineage | 10 | 217 | 360 |
+| Passing mention | 10 | 239 | 239 |
+| Passing mention | 25 | 600 | 626 |
+| Passing mention | 50 | 215 | 263 |
+
+Most of the added facts do not concern the question. A request that needs one or two facts
+gains nothing from the additional text, and it costs up to 66% more tokens here. Two of the
+lines added at 50 sessions are identical, because facts from repeated conversations are
+not merged.
+
 ### Vector search on 15 trips
 
 Five trips each of 3, 5 and 7 days, 100 travellers, 334 needed choices. MemCache was not
@@ -359,6 +379,7 @@ limits set in T5. A longer session can still exceed them.
 - The limitation in finding 8. Facts do not record who said them when a conversation has
   several speakers.
 - Returning the original passages beside the facts (see After T5).
+- Merging identical facts, and returning fewer facts when a request needs only one or two.
 - Accounts and authentication for the tutor. It binds to 127.0.0.1, and anyone with
   access to the machine can open any student.
 - Live admissions data. The tutor tells students to confirm deadlines with the college.

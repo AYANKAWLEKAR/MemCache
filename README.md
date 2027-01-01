@@ -153,6 +153,8 @@ Coverage is the fraction of planted facts present in the answer, matched determi
 
 Operational footnote for reproducers: one cell (failure recall at 50 sessions) has 3 repetitions instead of 5, because the Ollama server degraded after roughly 30 hours of continuous load and the final two repetitions were abandoned rather than measured against a crawling backend; the report's Runs column records this, and two retrievals truncated to the token cap are listed individually.
 
+On 2027-01-01 the scenarios were run once more to compare the earlier and the current fact selection on the same stored memory: all four at 10 sessions, and passing mention also at 25 and 50. Both versions answered every question correctly. With one repetition per cell this shows no harm, and it does not show that the passing-mention loss is gone. The current selection returns more text. Its context grew from 422 to 594 tokens in failure recall, from 874 to 1,191 in identity and preferences, and from 217 to 360 in goal lineage, and most of the added facts do not concern the question. `RETRIEVAL_EXTRA_FACT_SIMILARITY_THRESHOLD=2` turns the additional facts off.
+
 On [LongMemEval](https://github.com/xiaowu0162/LongMemEval), a public benchmark of questions about long chat histories, the order was the opposite: MemCache answered 38 percent of 50 sampled questions and naive RAG 60 percent (`evals/results/longmemeval-2026-09-21.md`). That run predates fact extraction, and no complete run has been made since.
 
 ## Agent comparison: MemoryArena group travel
