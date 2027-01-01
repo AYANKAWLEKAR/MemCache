@@ -14,6 +14,7 @@ from sqlalchemy.exc import OperationalError
 from app.config import settings
 from app.db.neo4j import create_driver_from_settings, ensure_constraints
 from app.db.postgres import create_engine_from_settings, ensure_l2_schema, session_scope
+from app.services.fact_extraction import extract_facts
 from app.services.graph_extraction import (
     conversation_text,
     entity_cooccurrence_pairs,
@@ -22,6 +23,7 @@ from app.services.graph_extraction import (
 )
 from app.services.neo4j_store import Neo4jStore
 from app.services.postgres_store import PostgresStore
+from app.services.profile_extraction import user_messages
 from app.services.summarization import summarize_conversation_ollama
 from app.services.task_hierarchy import adjudicate_placement, shortlist_candidates
 from app.services.task_inference import adjudicate_task
@@ -72,9 +74,63 @@ def _resources() -> tuple[Any, Any, Any, Any]:
     return _worker_engine, _worker_neo4j, _worker_nlp, _worker_embedder
 
 
+def _episode_times(meta: dict[str, Any]) -> tuple[datetime, datetime]:
+    """Episode start/end: the caller's occurred_at when parseable, else now.
+
+    An unparseable value falls back to now rather than failing the task:
+    the timestamp is auxiliary provenance, not the payload.
+    """
+    raw = meta.get("occurred_at")
+    if isinstance(raw, str):
+        try:
+            when = datetime.fromisoformat(raw)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+            return when, when
+        except ValueError:
+            logger.warning("Ignoring unparseable occurred_at: %r", raw)
+    now = datetime.now(UTC)
+    return now, now
+
+
 def _embed_summary(model: Any, text: str) -> list[float]:
     v = model.encode(text, normalize_embeddings=True)
     return [float(x) for x in v.tolist()]
+
+
+def _extract_facts_best_effort(
+    messages: list[dict[str, Any]], start_time: datetime
+) -> list[str]:
+    """Per-session fact extraction, guarded at the ingest boundary.
+
+    `extract_facts` already never raises by its own contract, but this call
+    sits inside the ingest's happy path, so nothing here may become a retry
+    or fail the episode: any exception logs a warning and yields no facts.
+    """
+    try:
+        return extract_facts(messages, date_label=start_time.strftime("%Y-%m-%d"))
+    except Exception:
+        logger.warning("Fact extraction failed; continuing without facts", exc_info=True)
+        return []
+
+
+def _embed_facts_best_effort(
+    embedder: Any, facts: list[str]
+) -> tuple[list[str], list[list[float]]]:
+    """Embed extracted facts with the same embedder used for the summary.
+
+    Best-effort: an embedding failure clears the facts along with the
+    embeddings, rather than inserting a mismatched or partial set, and must
+    not trigger a retry.
+    """
+    if not facts:
+        return [], []
+    try:
+        vectors = embedder.encode(facts, normalize_embeddings=True)
+        return facts, [[float(x) for x in v.tolist()] for v in vectors]
+    except Exception:
+        logger.warning("Fact embedding failed; continuing without facts", exc_info=True)
+        return [], []
 
 
 def _write_l3(
@@ -83,23 +139,30 @@ def _write_l3(
     session_id: str,
     episode_id: int,
     summary: str,
-    flat_text: str,
+    messages: list[dict[str, Any]],
     nlp: Any,
+    facts: list[str] | None = None,
 ) -> None:
     store = Neo4jStore(neo_driver)
     store.upsert_session(session_id)
     store.upsert_episode(session_id, episode_id, summary)
+    if facts:
+        store.set_episode_facts(episode_id, facts)
 
-    doc = nlp(flat_text)
+    doc = nlp(conversation_text(messages))
     entities = ner_entity_texts(doc)
     if entities:
         store.merge_entities(entities, episode_id=episode_id)
 
     pairs = entity_cooccurrence_pairs(doc, window_tokens=10)
     if pairs:
-        store.create_relationships(pairs)
+        store.create_relationships(pairs, episode_id=episode_id)
 
-    decisions, preferences = extract_decisions_preferences_regex(flat_text)
+    # Entities come from both sides, but only the user can decide or prefer
+    # something on their own behalf.
+    decisions, preferences = extract_decisions_preferences_regex(
+        "\n".join(user_messages(messages))
+    )
     if decisions or preferences:
         store.record_decisions_and_preferences(episode_id, decisions, preferences)
 
@@ -208,6 +271,7 @@ def _claim_workbench(
     session_id: str,
     episode_id: int,
     task_id: str | None,
+    user_id: str | None,
 ) -> None:
     """Attach the session's unlinked tool calls to this episode, then mirror
     identity+outcome into the graph as ToolCall nodes.
@@ -216,7 +280,8 @@ def _claim_workbench(
     """
     try:
         claimed = claim_tool_calls(
-            engine, session_id=session_id, episode_id=episode_id, task_id=task_id
+            engine, session_id=session_id, episode_id=episode_id, task_id=task_id,
+            user_id=user_id,
         )
         if claimed:
             Neo4jStore(neo_driver).link_tool_calls(
@@ -238,8 +303,8 @@ def _write_profile(
 ) -> None:
     """Resolve the canonical profile for this ingest.
 
-    Kept separate from `_write_l3` because the profile rules need role-aware
-    access to the message list, while `_write_l3` only receives flattened text.
+    Kept separate from `_write_l3` because it needs a `user_id`, which not
+    every ingest has.
     """
     from app.services.profile_extraction import resolve_profile_from_messages
     from app.services.profile_store import ProfileStore
@@ -278,10 +343,9 @@ def process_conversation(
     if not session_id or not isinstance(messages, list):
         return {"status": "error", "reason": "invalid_arguments"}
 
-    flat_text = conversation_text(messages)
-
     existing_episode_id: int | None = None
     summary: str | None = None
+    existing_facts: list[str] = []
 
     try:
         with session_scope(engine) as session:
@@ -294,6 +358,7 @@ def process_conversation(
             if existing_episode_id is not None:
                 row = store.get_episode_by_id(existing_episode_id)
                 summary = row.summary if row is not None else None
+                existing_facts = store.get_episode_facts(existing_episode_id)
     except OperationalError as e:
         logger.exception("Postgres read failed")
         raise self.retry(exc=e) from e
@@ -306,8 +371,9 @@ def process_conversation(
                 session_id=session_id,
                 episode_id=existing_episode_id,
                 summary=summary,
-                flat_text=flat_text,
+                messages=messages,
                 nlp=nlp,
+                facts=existing_facts,
             )
             if user_id:
                 _write_profile(
@@ -334,6 +400,7 @@ def process_conversation(
                 session_id=session_id,
                 episode_id=existing_episode_id,
                 task_id=resolved_task_id,
+                user_id=user_id,
             )
         except (Neo4jError, OSError) as e:
             logger.exception("Neo4j write failed (retry path)")
@@ -353,7 +420,7 @@ def process_conversation(
         )
         return {"status": "skipped", "reason": "summarization_failed"}
 
-    now = datetime.now(UTC)
+    start_time, end_time = _episode_times(meta)
     episode_meta: dict[str, Any] = {**meta, "celery_task_id": task_id} if task_id else meta
 
     try:
@@ -361,6 +428,11 @@ def process_conversation(
     except Exception as e:
         logger.exception("Embedding failed")
         raise self.retry(exc=e) from e
+
+    facts: list[str] = []
+    if settings.fact_extraction_enabled:
+        facts = _extract_facts_best_effort(messages, start_time)
+    facts, fact_embeddings = _embed_facts_best_effort(embedder, facts)
 
     episode_id: int
     try:
@@ -370,11 +442,20 @@ def process_conversation(
                 session_id=session_id,
                 summary=summary,
                 embedding=embedding,
-                start_time=now,
-                end_time=now,
+                start_time=start_time,
+                end_time=end_time,
                 metadata=episode_meta or None,
                 user_id=user_id,
             )
+            if facts:
+                store.insert_facts(
+                    episode_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                    facts=facts,
+                    embeddings=fact_embeddings,
+                    occurred_at=start_time,
+                )
     except OperationalError as e:
         logger.exception("Postgres insert failed")
         raise self.retry(exc=e) from e
@@ -386,8 +467,9 @@ def process_conversation(
             session_id=session_id,
             episode_id=episode_id,
             summary=summary,
-            flat_text=flat_text,
+            messages=messages,
             nlp=nlp,
+            facts=facts,
         )
         if user_id:
             _write_profile(
@@ -414,6 +496,7 @@ def process_conversation(
             session_id=session_id,
             episode_id=episode_id,
             task_id=main_task_id,
+            user_id=user_id,
         )
     except (Neo4jError, OSError) as e:
         logger.exception("Neo4j write failed after L2 insert; retry will reconcile graph")

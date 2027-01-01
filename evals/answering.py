@@ -27,7 +27,7 @@ class AgentAnswer:
     seconds: float
 
 
-def ask(question: str, context: str | None) -> AgentAnswer:
+def ask(question: str, context: str | None, model: str = ANSWER_MODEL) -> AgentAnswer:
     """One generation at temperature 0 under the shared template."""
     from app.config import settings
     from frontend.demo_runtime import strip_think
@@ -41,7 +41,7 @@ def ask(question: str, context: str | None) -> AgentAnswer:
     resp = httpx.post(
         settings.ollama_base_url.rstrip("/") + "/api/generate",
         json={
-            "model": ANSWER_MODEL,
+            "model": model,
             "prompt": prompt,
             "stream": False,
             "options": {"temperature": 0.0, "num_ctx": ANSWER_NUM_CTX},

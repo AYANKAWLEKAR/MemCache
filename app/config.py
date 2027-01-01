@@ -10,6 +10,8 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        # `.env` also holds keys for other tools, such as ANTHROPIC_API_KEY.
+        extra="ignore",
     )
 
     # API authentication - comma-separated valid keys
@@ -31,6 +33,8 @@ class Settings(BaseSettings):
     # Summarization (Ollama)
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:3b"
+    # Ollama's own default (4096) truncated about 1 in 7 LongMemEval sessions.
+    summarization_num_ctx: int = 8192
     # Optional: sent as Authorization Bearer for hosted/custom gateways; local Ollama ignores it
     ollama_api_key: str = "dummy-ollama-api-key"
 
@@ -76,6 +80,11 @@ class Settings(BaseSettings):
     # happens in Python because ordering by a computed score in SQL would defeat
     # the IVFFlat index; this factor is the accuracy/cost dial for that trade.
     retrieval_overfetch_factor: int = 4
+
+    # Profile decisions and preferences shown per query, most relevant first.
+    # They accumulate across every session, so showing a fixed slice of them
+    # took about 40% of a 1,200-token context while rarely matching the question.
+    retrieval_max_profile_statements: int = 5
 
     # Task inference (L3 Task nodes). Candidate cap bounds the adjudication
     # prompt: with an unbounded open-task list the prompt outgrows the model and
@@ -131,6 +140,38 @@ class Settings(BaseSettings):
     proactive_task_depth_decay: float = 0.7
     proactive_fetch_radius: int = 4
     proactive_max_items: int = 8
+
+    # Fact extraction (Ollama, per-episode, user turns only). Measured on 54
+    # answer-bearing LongMemEval sessions, the answer detail survived in 53 with
+    # qwen3:14b, 51 with qwen3:8b and 40 with qwen2.5:3b; qwen3:4b ignored the
+    # instruction. Thinking must be off: with it on, JSON mode returned "{}".
+    fact_extraction_enabled: bool = True
+    fact_extraction_model: str = "qwen3:14b"
+    # None omits Ollama's `think` field; False sends "think": false. Models
+    # without thinking support ignore the field.
+    fact_extraction_think: bool | None = False
+    fact_extraction_num_ctx: int = 8192
+    # Two MemoryArena sessions needed 1,040 and 1,248 output tokens and lost their
+    # last facts at the earlier limit of 1024. One of them holds 41 facts, one more
+    # than the earlier maximum of 40. A full reply of 2048 tokens takes about 105
+    # seconds at the speed measured there. The timeout is about twice that, for
+    # loading the model and for slower machines.
+    fact_extraction_num_predict: int = 2048
+    fact_extraction_timeout_seconds: float = 240.0
+    fact_extraction_max_facts: int = 60
+
+    # Retrieval of extracted facts (search_facts). Of the `retrieval_max_facts`
+    # nearest, those above the threshold are placed ahead of failures, episodes and
+    # the graph. Room that every section leaves is then filled with further facts,
+    # most similar first, and last with questions the user asked. On MemoryArena a
+    # fixed 15 left half the context empty while facts the request needed went
+    # unreturned. 0 turns facts off.
+    retrieval_max_facts: int = 15
+    retrieval_fact_similarity_threshold: float = 0.25
+    # Floor for those further facts. Needed facts have been seen as low as 0.19,
+    # and without a floor a bare "hi" would fill the whole context. Set it above
+    # 1 to return only the first group.
+    retrieval_extra_fact_similarity_threshold: float = 0.15
 
     def get_valid_api_keys(self) -> set[str]:
         """Return set of valid API keys for auth."""

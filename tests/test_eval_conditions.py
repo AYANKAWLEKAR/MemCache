@@ -216,3 +216,22 @@ class TestNaiveRag:
         )
         assert built.sources == ()
         assert built.warnings == ()
+
+
+def test_retrieval_conditions_search_with_search_text():
+    """Text meant only for the answering model must not steer either search."""
+    probe = EvalProbe("(Current date: x)\nq?", ("f",), retrieval_query="q?")
+    queries, embedded = [], []
+
+    def retrieve(_sid, _uid, query, _max_tokens):
+        queries.append(query)
+        return {"context": ""}
+
+    def embed(texts):
+        embedded.append(texts)
+        return [[1.0]] * len(texts)
+
+    MemcacheCondition(retrieve_fn=retrieve).build_context(_run_record(), probe)
+    NaiveRagCondition(embed_fn=embed).build_context(_run_record(), probe)
+    assert queries == ["q?"]
+    assert embedded[-1] == ["q?"]

@@ -119,3 +119,25 @@ def test_no_task_line_when_user_has_no_open_tasks(seeded):
     uid, session_b = seeded
     result = retrieve_context(session_b, "What am I working on?", 1500, user_id=uid)
     assert "current task:" not in result["context"].lower()
+
+
+def test_profile_shows_the_statements_relevant_to_the_query(driver, seeded):
+    """Many stored decisions must not push out the one the question is about."""
+    from app.config import settings
+    from app.services.neo4j_store import Neo4jStore
+
+    uid, session_b = seeded
+    noise = [f"a{i:02d} plant tulips in garden bed {i}" for i in range(12)]
+    Neo4jStore(driver).record_decisions_and_preferences(-920001, noise, [])
+    ProfileStore(driver).promote_episode_facts(uid, -920001)
+
+    result = retrieve_context(
+        session_b, "Which programming language runs motion control?", 1500, user_id=uid
+    )
+
+    assert "User decision: use Rust for motion control" in result["context"]
+    shown = [
+        s for s in result["sources"]
+        if s["type"] in {"profile_decision", "profile_preference"}
+    ]
+    assert len(shown) == settings.retrieval_max_profile_statements

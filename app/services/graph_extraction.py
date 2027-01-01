@@ -102,19 +102,42 @@ def ner_entity_texts(
 # subject for most forms ("we chose"), so a bare past-tense report — "chose
 # ClickHouse for the database" — produced no Decision node at all.
 _DECISION_VERBS = (
-    r"(?:decided\s+(?:to|on)|chose(?:\s+to)?|picked|selected|settled\s+on|"
+    r"(?:decided\s+(?:to|on)|chose(?:\s+to)?|picked(?!\s+up\b)|selected|settled\s+on|"
     r"went\s+with|going\s+with|opted\s+for|adopted|standardi[sz]ed\s+on|"
     r"will\s+use|agreed\s+to\s+use|committed\s+to)"
 )
 
+# Objects that point back at the reply just given ("I'll use that", "I love your
+# idea"). They say nothing that still makes sense outside the conversation.
+_NOT_REPLY_REFERENCE = (
+    r"(?!(?:the\s+(?:idea|sound|look)|that|this|those|these|how|your?|it)\b)"
+)
+
+# "We'll" and "we will" count only with a verb of choosing. On their own they
+# mostly introduce plans and predictions ("we'll have kids in the group").
 _DECISION_PATTERNS = [
-    re.compile(rf"(?i)\b(?:we|i|they|the team)?\s*\b{_DECISION_VERBS}\s+([^.;\n]+)"),
-    re.compile(r"(?i)(?:we will|we'll)\s+([^.;\n]+)"),
+    re.compile(
+        rf"(?i)\b(?:we|i|they|the team)?\s*\b{_DECISION_VERBS}\s+"
+        rf"{_NOT_REPLY_REFERENCE}([^.;!?\n]+)"
+    ),
+    re.compile(
+        r"(?i)\b(?:we|i)(?:\s+will|['’]ll)\s+"
+        r"(?:use|go\s+with|stick\s+with|switch\s+to|adopt)\s+"
+        rf"{_NOT_REPLY_REFERENCE}([^.;!?\n]+)"
+    ),
 ]
 
+# "Like" and "love" need a first-person subject directly before them. Without
+# one they are usually prepositions ("apps like Mint"), and "I'd like to" is a
+# request.
 _PREFERENCE_PATTERNS = [
     re.compile(
-        r"(?i)(?:prefer|prefers|preference for|loves?|likes?|favors?)\s+(?:to\s+)?([^.;\n]+)",
+        r"(?i)\b(?:prefers?|preference\s+for)\s+(?:to\s+)?([^.;!?\n]+)",
+    ),
+    re.compile(
+        r"(?i)\b(?:i|we)\s+(?:(?:also|always|really|absolutely|particularly|"
+        r"especially|usually|generally|just|still)\s+)*(?:love|like|favou?r)\s+"
+        rf"{_NOT_REPLY_REFERENCE}(?:to\s+)?([^.;!?\n]+)",
     ),
 ]
 
@@ -125,6 +148,14 @@ _PREFERENCE_PATTERNS = [
 _CLAUSE_BOUNDARY = re.compile(
     r"(?i)\s*\b(?:and|but|though|although|however|while|whereas|so)\s+"
     r"(?:i|we|they|he|she|you|it)\b",
+)
+
+
+# Where a statement turns into a question ("..., any lens recommendations?").
+_QUESTION_TAIL = re.compile(
+    r"(?i)(?:,|\s+(?:and|but|so)\b),?\s*(?:and\s+|but\s+|so\s+)?"
+    r"(?:any|are|can|could|did|do|does|how|is|should|what|when|where|which|who|why|"
+    r"will|would)\b"
 )
 
 
@@ -152,18 +183,30 @@ def _dedupe_subsumed(spans: list[str]) -> list[str]:
     return sorted(kept)
 
 
+def _stated_spans(patterns: list[re.Pattern[str]], text: str) -> list[str]:
+    """Captured spans from statements; a match inside a question is dropped.
+
+    A sentence can state something and then ask about it. The statement is kept
+    when a clause boundary separates it from the question.
+    """
+    spans: list[str] = []
+    for pattern in patterns:
+        for match in pattern.finditer(text):
+            span = match.group(1)
+            if text[match.end() : match.end() + 1] == "?":
+                tails = [_CLAUSE_BOUNDARY.search(span), _QUESTION_TAIL.search(span)]
+                cuts = [tail.start() for tail in tails if tail]
+                if not cuts:
+                    continue
+                span = span[: min(cuts)]
+            span = _trim_clause(span)
+            if len(span) > 2:
+                spans.append(span)
+    return spans
+
+
 def extract_decisions_preferences_regex(text: str) -> tuple[list[str], list[str]]:
     """Lightweight regex extraction for Decision / Preference nodes."""
-    decisions: list[str] = []
-    preferences: list[str] = []
-    for pat in _DECISION_PATTERNS:
-        for m in pat.finditer(text):
-            s = _trim_clause(m.group(1))
-            if len(s) > 2:
-                decisions.append(s)
-    for pat in _PREFERENCE_PATTERNS:
-        for m in pat.finditer(text):
-            s = _trim_clause(m.group(1))
-            if len(s) > 2:
-                preferences.append(s)
+    decisions = _stated_spans(_DECISION_PATTERNS, text)
+    preferences = _stated_spans(_PREFERENCE_PATTERNS, text)
     return _dedupe_subsumed(decisions), _dedupe_subsumed(preferences)

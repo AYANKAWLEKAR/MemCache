@@ -50,3 +50,19 @@ def test_summarize_conversation_ollama_http_error_returns_none():
             )
             is None
         )
+
+
+def test_long_conversations_reach_the_model_with_the_instruction_intact():
+    """Ollama drops the start of a prompt that overflows its context window, so
+    the window is set explicitly and the instruction comes last."""
+    cfg = Settings(summarization_num_ctx=8192)
+    with patch("app.services.summarization.httpx.Client") as client_cls:
+        inst = client_cls.return_value.__enter__.return_value
+        inst.post.return_value.json.return_value = {"response": "Summary."}
+        summarize_conversation_ollama(
+            [{"role": "user", "content": "I adopted a cat."}], settings=cfg
+        )
+    payload = inst.post.call_args[1]["json"]
+    assert payload["options"]["num_ctx"] == 8192
+    assert payload["prompt"].startswith("user: I adopted a cat.")
+    assert "Summarize the conversation above" in payload["prompt"]

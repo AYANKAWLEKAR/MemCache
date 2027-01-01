@@ -48,7 +48,7 @@ def count_tokens(text: str) -> int:
     """
     try:
         encoding = tiktoken.get_encoding("cl100k_base")
-        return len(encoding.encode(text))
+        return len(encoding.encode(text, disallowed_special=()))
     except Exception:
         return len(text.split())
 

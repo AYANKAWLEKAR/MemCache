@@ -35,3 +35,8 @@ htmlcov/
 
 # Eval run logs (local noise; reports and raw JSON are committed)
 evals/results/*.log
+evals/longmemeval/data/
+
+# MemoryArena files are downloaded at run time (evals/memoryarena/dataset.py)
+evals/memoryarena/data/
+tutor/data/

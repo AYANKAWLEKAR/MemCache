@@ -32,6 +32,13 @@ class EvalProbe:
     #: memory). int: continue that fact-bearing session, for probes whose
     #: mechanism needs the live recent turns (the passing-mention family).
     probe_from_session: int | None = None
+    #: What the retrieval conditions search with, when `question` carries text
+    #: meant only for the answering model (such as the current date).
+    retrieval_query: str | None = None
+
+    @property
+    def search_text(self) -> str:
+        return self.retrieval_query or self.question
 
 
 @dataclass(frozen=True)

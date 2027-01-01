@@ -23,7 +23,7 @@ jobs:
           python -m spacy download en_core_web_sm
 
       - name: Lint (ruff)
-        run: ruff check app tests
+        run: ruff check app tests agents tutor evals scripts
 
       - name: Unit tests
         run: pytest -m "not integration and not agentic"

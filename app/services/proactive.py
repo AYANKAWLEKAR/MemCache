@@ -13,9 +13,13 @@ strings produced by `Neo4jStore.fetch_neighborhood`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.services.activation import Neighborhood
+
+#: Nodes that belong to exactly one user, so touching one of the user's own nodes
+#: does not make them visible.
+_OWNED_LABELS = frozenset({"Episode", "UserProfile", "Task"})
 
 #: Activation for entities the user's active Task already touches. Lower than
 #: live evidence (1.0): something said in *this* conversation outranks something
@@ -82,6 +86,49 @@ def build_seeds(
     for nid, a in (task_nodes or {}).items():
         seeds[nid] = max(seeds.get(nid, 0.0), a)
     return seeds
+
+
+def restrict_to_user(
+    neighborhood: Neighborhood,
+    *,
+    user_id: str,
+    episode_ids: set[int],
+    task_ids: set[str],
+) -> Neighborhood:
+    """The part of the neighborhood this user is allowed to see.
+
+    Entity nodes are shared by everyone who mentions a name, so an unrestricted
+    walk crosses from one user's memories into another's. The user's own
+    profile, episodes and tasks are visible, plus whatever directly touches
+    one of them (the entities they mentioned, their decisions, their tool
+    calls). A RELATED_TO link joins two shared nodes, so it is kept only for the
+    observations made in the user's own episodes, and counts only those. A link
+    with no recorded episodes cannot be credited to anyone and is dropped.
+    Restricting before activation spreads, rather than when lines are
+    rendered, also keeps other users' links from influencing scores and paths.
+    """
+    own = {f"UserProfile:{user_id}"}
+    own |= {f"Episode:{i}" for i in episode_ids}
+    own |= {f"Task:{t}" for t in task_ids}
+    visible = set(own)
+    candidates = []
+    for edge in neighborhood.edges:
+        if edge.rel == "RELATED_TO":
+            count = sum(n for episode, n in edge.evidence if episode in episode_ids)
+            if not count:
+                continue
+            edge = replace(edge, count=count)
+            visible |= {edge.src, edge.dst}
+        candidates.append(edge)
+        for node, neighbor in ((edge.src, edge.dst), (edge.dst, edge.src)):
+            if node in own and _split(neighbor)[0] not in _OWNED_LABELS:
+                visible.add(neighbor)
+    edges = [e for e in candidates if e.src in visible and e.dst in visible]
+    kept = {node for e in edges for node in (e.src, e.dst)}
+    return Neighborhood(
+        edges=edges,
+        labels={n: label for n, label in neighborhood.labels.items() if n in kept},
+    )
 
 
 def _split(node_id: str) -> tuple[str, str]:

@@ -109,7 +109,7 @@ def retrieval_seed():
             summary="John from Acme prefers dark mode and chose Python.",
         )
         graph_store.merge_entities(SYNTHETIC_L3_ENTITIES_ACME, episode_id=strong_id)
-        graph_store.create_relationships(list(SYNTHETIC_L3_RELATED_PAIRS))
+        graph_store.create_relationships(list(SYNTHETIC_L3_RELATED_PAIRS), episode_id=strong_id)
         graph_store.record_decisions_and_preferences(
             strong_id,
             decisions=list(SYNTHETIC_L3_DECISIONS),

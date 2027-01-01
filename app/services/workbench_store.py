@@ -267,9 +267,15 @@ def claim_tool_calls(
     *,
     session_id: str,
     episode_id: int,
+    user_id: str | None,
     task_id: str | None = None,
 ) -> list[ToolCallRow]:
-    """Link every still-unlinked call in the session to `episode_id`.
+    """Link the user's still-unlinked calls in the session to `episode_id`.
+
+    Calls with no recorded user are linked too. Another participant's calls are
+    left for that participant's own ingest: linking them here would file them
+    under this user's episode and task. Without `user_id`, only calls with no
+    recorded user are linked.
 
     One UPDATE: rows with ``episode_id IS NULL`` gain the episode, and — when
     `task_id` is given — rows whose own ``task_id IS NULL`` gain it too
@@ -282,10 +288,16 @@ def claim_tool_calls(
         SET episode_id = :episode_id,
             task_id = COALESCE(task_id, :task_id)
         WHERE session_id = :session_id AND episode_id IS NULL
+          AND (user_id IS NULL OR user_id = :user_id)
         RETURNING {_COLUMNS}
         """
     )
-    params = {"episode_id": episode_id, "task_id": task_id, "session_id": session_id}
+    params = {
+        "episode_id": episode_id,
+        "task_id": task_id,
+        "session_id": session_id,
+        "user_id": user_id,
+    }
     with engine.begin() as conn:
         rows = [_to_row(r) for r in conn.execute(sql, params)]
     rows.sort(key=lambda r: (r.created_at, r.id), reverse=True)
@@ -310,6 +322,9 @@ def failed_calls(
     The rank CASE needs no COALESCE: `task_id IN (...)` on a NULL yields NULL,
     and `CASE WHEN NULL` falls through to ELSE 0 — untasked failures rank
     last, which is what we want.
+
+    A call someone else made never qualifies, even when it carries one of this
+    user's tasks: sessions can be shared, so a task id does not prove ownership.
     """
     if limit <= 0:
         return []
@@ -321,7 +336,7 @@ def failed_calls(
         f"""
         SELECT {_COLUMNS} FROM tool_calls
         WHERE status = 'error'
-          AND (user_id = :user_id OR task_id IN :lineage)
+          AND (user_id = :user_id OR (user_id IS NULL AND task_id IN :lineage))
         ORDER BY CASE WHEN task_id = :leaf THEN 2
                       WHEN task_id IN :lineage THEN 1
                       ELSE 0 END DESC,
