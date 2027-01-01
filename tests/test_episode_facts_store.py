@@ -185,6 +185,32 @@ def test_search_facts_orders_by_cosine_distance(clean_episodes_table, pg_engine)
     assert hits[0].distance <= hits[1].distance <= hits[2].distance
 
 
+def test_search_facts_uses_the_closest_part_of_a_request(clean_episodes_table, pg_engine):
+    """A fact that matches one line outranks one that half-matches the whole."""
+    eid = _insert_episode(pg_engine, session_id="sess_lines")
+    half = unit_embedding_384(primary_axis=0, secondary_axis=5, secondary_weight=1.0)
+    with session_scope(pg_engine) as session:
+        PostgresStore(session).insert_facts(
+            eid,
+            session_id="sess_lines",
+            user_id=None,
+            facts=["half of the whole", "all of one line", "neither"],
+            embeddings=[half, unit_embedding_384(primary_axis=7), unit_embedding_384(primary_axis=9)],
+            occurred_at=datetime(2025, 6, 2, tzinfo=UTC),
+        )
+    whole = unit_embedding_384(primary_axis=0)
+    lines = [unit_embedding_384(primary_axis=3), unit_embedding_384(primary_axis=7)]
+    with session_scope(pg_engine) as session:
+        store = PostgresStore(session)
+        alone = store.search_facts(whole, "sess_lines", limit=1)
+        hits = store.search_facts(whole, "sess_lines", limit=2, line_embeddings=lines)
+
+    assert [h.text for h in alone] == ["half of the whole"]
+    assert [h.text for h in hits] == ["all of one line", "half of the whole"]
+    assert hits[0].distance == pytest.approx(0.0, abs=1e-6)
+    assert hits[1].distance == pytest.approx(1 - 0.5**0.5, abs=1e-6)
+
+
 def test_search_facts_respects_scope(clean_episodes_table, pg_engine):
     """Mirrors `search_episodes` scope: user_id == X OR session_id == Y (or just
     session_id == Y with no user_id). A NULL-user fact in the queried session is

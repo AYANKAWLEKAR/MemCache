@@ -71,7 +71,8 @@ def test_process_conversation_inserts_and_writes_l3(reset_worker_globals):
             ss.return_value.__exit__.return_value = None
             with patch("app.workers.tasks.PostgresStore", return_value=store_inst):
                 with patch.object(worker_tasks, "summarize_conversation_ollama", return_value="A summary."):
-                    with patch.object(worker_tasks, "_write_l3") as w3:
+                    with patch.object(worker_tasks, "extract_facts", return_value=[]), \
+                            patch.object(worker_tasks, "_write_l3") as w3:
                         from app.workers.tasks import process_conversation
 
                         r = process_conversation.apply(

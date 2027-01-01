@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.postgres import Episode, EpisodeFact
@@ -218,8 +218,14 @@ class PostgresStore:
         session_id: str,
         limit: int = 15,
         user_id: str | None = None,
+        line_embeddings: Sequence[Sequence[float]] = (),
     ) -> list[FactSearchResult]:
         """Facts nearest `query_embedding`, ordered by cosine distance.
+
+        `line_embeddings` are parts of the same request. A fact's distance is
+        then its smallest to the request or any part. `episode_facts` has no vector
+        index, so either search reads every fact in scope. An IVFFlat index added
+        later would not serve a search over several parts.
 
         Scope mirrors `search_episodes`: without `user_id` the search is
         session-locked; with it, the scope widens to the user's facts everywhere
@@ -227,31 +233,32 @@ class PostgresStore:
         """
         if limit <= 0:
             return []
-        q = list(query_embedding)
-        dist = EpisodeFact.embedding.cosine_distance(q)
+        distances = [
+            EpisodeFact.embedding.cosine_distance(list(q))
+            for q in (query_embedding, *line_embeddings)
+        ]
+        dist = func.least(*distances) if line_embeddings else distances[0]
         scope = (
             EpisodeFact.session_id == session_id
             if user_id is None
             else or_(EpisodeFact.user_id == user_id, EpisodeFact.session_id == session_id)
         )
+        # Named columns, because reading back 200 embeddings took most of the time.
         stmt = (
-            select(EpisodeFact, dist.label("distance"))
+            select(
+                EpisodeFact.id,
+                EpisodeFact.episode_id,
+                EpisodeFact.session_id,
+                EpisodeFact.user_id,
+                EpisodeFact.text,
+                EpisodeFact.occurred_at,
+                dist.label("distance"),
+            )
             .where(scope)
             .order_by(dist)
             .limit(limit)
         )
-        rows = self._session.execute(stmt).all()
-        out: list[FactSearchResult] = []
-        for fact, distance in rows:
-            out.append(
-                FactSearchResult(
-                    id=fact.id,
-                    episode_id=fact.episode_id,
-                    session_id=fact.session_id,
-                    user_id=fact.user_id,
-                    text=fact.text,
-                    occurred_at=fact.occurred_at,
-                    distance=float(distance),
-                )
-            )
-        return out
+        return [
+            FactSearchResult(**{**row, "distance": float(row["distance"])})
+            for row in self._session.execute(stmt).mappings()
+        ]

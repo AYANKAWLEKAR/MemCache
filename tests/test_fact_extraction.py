@@ -521,10 +521,17 @@ def test_parse_facts_removes_nul_characters():
     assert facts[0] == "The user has a cat."
 
 
-def test_config_fact_extraction_num_predict_default_is_1024():
-    """Default num_predict is 1024, above the measured qwen3:14b max of 421 tokens."""
-    cfg = Settings()
-    assert cfg.fact_extraction_num_predict == 1024
+def test_default_limits_hold_the_longest_extraction_measured():
+    """A MemoryArena session needed 1,248 tokens, 64 seconds and 41 facts with qwen3:14b.
+
+    The timeout must cover a full-length reply too: a timeout loses every fact,
+    a cut reply only the last ones.
+    """
+    cfg = Settings(_env_file=None)
+    assert cfg.fact_extraction_num_predict > 1248
+    assert cfg.fact_extraction_max_facts > 41
+    tokens_per_second = 1248 / 64
+    assert cfg.fact_extraction_timeout_seconds > cfg.fact_extraction_num_predict / tokens_per_second
 
 
 def test_parse_facts_salvages_complete_facts_from_truncated_json():
@@ -595,3 +602,18 @@ def test_parse_facts_drops_an_echo_of_the_prompts_own_date():
     assert parse_facts(raw, max_facts=5) == [
         "The user had a conversation with a director on May 13."
     ]
+
+
+def test_parse_facts_reports_facts_beyond_the_maximum(caplog):
+    """Dropping facts must leave a trace: a missing fact looks like one never said."""
+    raw = json.dumps({"facts": [f"Fact {n}" for n in range(5)]})
+    with caplog.at_level(logging.WARNING):
+        assert len(parse_facts(raw, max_facts=3)) == 3
+    assert "2 fact(s)" in caplog.text
+
+
+def test_parse_facts_is_silent_when_everything_fits(caplog):
+    raw = json.dumps({"facts": ["Fact 1", "Fact 2", "fact 2"]})
+    with caplog.at_level(logging.WARNING):
+        assert len(parse_facts(raw, max_facts=2)) == 2
+    assert caplog.text == ""

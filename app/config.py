@@ -10,6 +10,8 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        # `.env` also holds keys for other tools, such as ANTHROPIC_API_KEY.
+        extra="ignore",
     )
 
     # API authentication - comma-separated valid keys
@@ -149,13 +151,27 @@ class Settings(BaseSettings):
     # without thinking support ignore the field.
     fact_extraction_think: bool | None = False
     fact_extraction_num_ctx: int = 8192
-    fact_extraction_num_predict: int = 1024
-    fact_extraction_timeout_seconds: float = 120.0
-    fact_extraction_max_facts: int = 40
+    # Two MemoryArena sessions needed 1,040 and 1,248 output tokens and lost their
+    # last facts at the earlier limit of 1024. One of them holds 41 facts, one more
+    # than the earlier maximum of 40. A full reply of 2048 tokens takes about 105
+    # seconds at the speed measured there. The timeout is about twice that, for
+    # loading the model and for slower machines.
+    fact_extraction_num_predict: int = 2048
+    fact_extraction_timeout_seconds: float = 240.0
+    fact_extraction_max_facts: int = 60
 
-    # Retrieval of extracted facts (search_facts).
+    # Retrieval of extracted facts (search_facts). Of the `retrieval_max_facts`
+    # nearest, those above the threshold are placed ahead of failures, episodes and
+    # the graph. Room that every section leaves is then filled with further facts,
+    # most similar first, and last with questions the user asked. On MemoryArena a
+    # fixed 15 left half the context empty while facts the request needed went
+    # unreturned. 0 turns facts off.
     retrieval_max_facts: int = 15
     retrieval_fact_similarity_threshold: float = 0.25
+    # Floor for those further facts. Needed facts have been seen as low as 0.19,
+    # and without a floor a bare "hi" would fill the whole context. Set it above
+    # 1 to return only the first group.
+    retrieval_extra_fact_similarity_threshold: float = 0.15
 
     def get_valid_api_keys(self) -> set[str]:
         """Return set of valid API keys for auth."""

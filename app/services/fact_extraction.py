@@ -78,9 +78,13 @@ def _normalize_facts(strings: Iterable[str], *, max_facts: int) -> list[str]:
             continue
         seen.add(key)
         out.append(fact)
-        if len(out) >= max_facts:
-            break
-    return out
+    if len(out) > max_facts:
+        logger.warning(
+            "Fact extraction dropped %d fact(s) beyond the maximum of %d",
+            len(out) - max_facts,
+            max_facts,
+        )
+    return out[:max_facts]
 
 
 def _salvage_raw_facts(raw: str) -> list[str]:
