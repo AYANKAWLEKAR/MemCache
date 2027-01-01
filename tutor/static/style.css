@@ -1,0 +1,252 @@
+/* An exam blue book, open on a desk: one tutor per page. */
+:root {
+  color-scheme: light;
+  --cover: #bfd5e4;
+  --cover-edge: #86abc6;
+  --ink: #15294b;
+  --ink-soft: #4d5f7c;
+  --page: #fdfeff;
+  --rule: #d3e0ea;
+  --marker: #ffe45c;
+  --red: #b3261e;
+  --slab: Superclarendon, Rockwell, "Roboto Slab", "Bookman Old Style", Georgia, serif;
+  --text: "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--cover);
+  color: var(--ink);
+  font: 1rem/1.55 var(--text);
+}
+
+h1, h2 { margin: 0; font-family: var(--slab); line-height: 1.2; }
+h1 { font-size: 1.5rem; }
+h2 { font-size: 1.125rem; }
+p { margin: 0; }
+
+.sr {
+  position: absolute; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
+/* ------------------------------------------------------------- controls */
+
+button, select, input, textarea { font: inherit; color: inherit; }
+
+button {
+  padding: .5rem 1rem;
+  border: 1px solid var(--ink);
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--page);
+  font-weight: 600;
+  cursor: pointer;
+}
+button:hover { background: #24406f; }
+button:disabled { opacity: .5; cursor: default; }
+button.quiet { background: transparent; color: var(--ink); border-color: transparent; }
+button.quiet:hover { border-color: currentColor; }
+button.danger { background: var(--red); border-color: var(--red); }
+
+select, input {
+  padding: .4rem .5rem;
+  border: 1px solid var(--cover-edge);
+  border-radius: 4px;
+  background: var(--page);
+}
+
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+/* --------------------------------------------------------------- cover */
+
+.cover {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 2rem;
+  padding: 1rem 1.5rem;
+}
+.who { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.model { margin-left: auto; font-size: .875rem; }
+
+.problem {
+  margin: 0 1.5rem 1rem;
+  padding: .75rem 1rem;
+  border-left: 6px solid var(--red);
+  background: var(--page);
+  overflow-wrap: anywhere;
+}
+
+.desk {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 13rem minmax(0, 1fr);
+  gap: 1.5rem;
+  padding: 0 1.5rem 1.5rem;
+}
+.sessions[hidden] + .book { grid-column: 1 / -1; }
+
+/* ------------------------------------------------------------ sessions */
+
+.sessions ol { list-style: none; margin: .75rem 0; padding: 0; }
+.sessions li { margin-bottom: .25rem; }
+.sessions li > button {
+  display: block;
+  width: 100%;
+  padding: .5rem .75rem;
+  border: 0;
+  border-left: 6px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 400;
+  text-align: left;
+}
+.sessions li > button:hover { background: #aec9db; }
+.sessions li > button[aria-current="true"] { background: var(--page); border-color: var(--ink); }
+.sessions strong { display: block; }
+.sessions small { font-size: .875rem; }
+.sessions .failed { padding: 0 .75rem .5rem 1.125rem; font-size: .875rem; color: #8c1610; }
+.sessions .failed button { display: block; margin-top: .375rem; padding: .25rem .625rem; }
+.hint { margin-top: .75rem; font-size: .875rem; }
+
+/* ---------------------------------------------------------------- book */
+
+.book {
+  position: relative;
+  min-height: 34rem;
+  background: var(--page);
+  border: 1px solid var(--cover-edge);
+  border-radius: 3px;
+}
+/* The spine: both pages curve towards it. */
+.book::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(50% - 1.5rem);
+  background: linear-gradient(90deg, transparent, #dfe9f0 49%, var(--cover-edge) 50%, #dfe9f0 51%, transparent);
+  pointer-events: none;
+}
+.book > * { position: relative; }
+
+.welcome, .page-heads, .replies { display: grid; grid-template-columns: 1fr 1fr; }
+.welcome > *, .page-head, .reply { padding: 0 2.5rem; min-width: 0; }
+
+.welcome { padding: 3rem 0; }
+.welcome p { max-width: 26rem; margin: .75rem 0; }
+.welcome label { display: block; margin-top: 1.5rem; font-weight: 600; }
+.welcome input { width: 14rem; max-width: 100%; margin-right: .5rem; }
+.welcome button { margin-top: .75rem; }
+
+#conversation { display: flex; flex-direction: column; min-height: inherit; height: calc(100vh - 6rem); }
+.page-heads { padding: 1.25rem 0 1rem; }
+.page-head { min-height: 4.5rem; }
+.page-head label { margin-right: .5rem; font-size: .875rem; }
+.page-head select { font-family: var(--slab); font-size: 1.0625rem; font-weight: 700; }
+.page-head h2 { padding: .4rem 0; }
+.page-head p { font-size: .875rem; color: var(--ink-soft); }
+
+#thread { flex: 1; overflow-y: auto; padding-bottom: 1.5rem; }
+/* Leaves room to bring the newest question to the top. */
+#thread > .replies:last-child { min-height: calc(100% - 5.5rem); align-content: start; }
+
+.opening { max-width: 34rem; margin: 2rem auto; padding: 1.25rem 1.5rem; background: var(--page); border: 1px solid var(--rule); border-radius: 4px; text-align: center; }
+.opening button { display: block; width: 100%; margin-top: .5rem; background: var(--page); color: var(--ink); border-color: var(--cover-edge); font-weight: 400; }
+.opening button:hover { border-color: var(--ink); }
+.opening p + p { margin-top: .5rem; }
+
+/* The question is written across both pages. */
+.question {
+  width: fit-content;
+  max-width: min(40rem, 88%);
+  margin: 1.5rem auto 1rem;
+  padding: .625rem 1.125rem;
+  background: var(--ink);
+  color: var(--page);
+  border-radius: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Shown only where the page heading does not already say whose reply it is. */
+.reply .name { display: none; }
+.reply.other .name { display: block; }
+.reply .name { margin-bottom: .25rem; font-family: var(--slab); font-weight: 700; }
+.reply .answer { max-width: 38rem; overflow-wrap: anywhere; }
+.reply .answer > * + * { margin-top: .75rem; }
+.reply ul, .reply ol { margin: 0; padding-left: 1.25rem; }
+.reply .waiting { color: var(--ink-soft); }
+.error { color: var(--red); }
+
+/* How much this tutor read before it answered, drawn to scale. */
+.read { margin-top: .875rem; font-size: .875rem; }
+.read summary { cursor: pointer; list-style-position: outside; }
+.read .bar { display: block; height: .75rem; margin-bottom: .25rem; }
+.read .bar i { display: block; height: 100%; min-width: 2px; background: var(--marker); transition: width .4s ease-out; }
+.read .bar.none i { background: var(--rule); }
+.read .notes {
+  max-height: 18rem;
+  margin-top: .5rem;
+  padding: .75rem;
+  overflow: auto;
+  background: #fffbe0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.read .meta { color: var(--ink-soft); }
+
+/* Ruled paper to write on. */
+.composer { display: flex; gap: .75rem; align-items: flex-end; padding: 1rem 2.5rem 1.25rem; background: var(--page); border-top: 1px solid var(--rule); }
+.composer textarea {
+  flex: 1;
+  min-height: 4rem;
+  max-height: 14rem;
+  padding: 0 .5rem;
+  border: 0;
+  border-radius: 0;
+  background: repeating-linear-gradient(transparent 0 calc(2rem - 1px), var(--cover-edge) calc(2rem - 1px) 2rem) local;
+  line-height: 2rem;
+  resize: none;
+  field-sizing: content;
+}
+.composer textarea:focus-visible { outline: 2px solid var(--cover-edge); outline-offset: 6px; }
+.composer textarea::placeholder { color: var(--ink-soft); }
+#send-error:not(:empty) { padding: 0 2.5rem 1rem; }
+
+dialog { max-width: 26rem; padding: 1.5rem; border: 1px solid var(--ink); border-radius: 4px; color: var(--ink); }
+dialog::backdrop { background: rgb(21 41 75 / .45); }
+dialog p { margin: .75rem 0 1.25rem; }
+.row { display: flex; justify-content: flex-end; gap: .5rem; }
+
+/* -------------------------------------------------------------- narrow */
+
+@media (max-width: 60rem) {
+  .desk { grid-template-columns: minmax(0, 1fr); gap: 1rem; padding: 0 .75rem .75rem; }
+  .cover { padding: .75rem; }
+  .model { margin-left: 0; }
+  .sessions ol { display: flex; gap: .25rem; overflow-x: auto; }
+  .sessions li { flex: none; }
+  .welcome > *, .page-head, .reply { padding: 0 1rem; }
+  .composer { padding: .75rem 1rem; }
+}
+@media (max-width: 42rem) {
+  .book::before { display: none; }
+  .welcome, .replies { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+  #thread > .replies:last-child { min-height: 0; }
+  .page-heads { grid-template-columns: minmax(0, 1fr); padding: .75rem 0; }
+  .page-head { min-height: 0; }
+  .page-head + .page-head { display: none; }
+  .reply .name { display: block; }
+  #conversation { height: auto; }
+  #thread { overflow: visible; }
+  .composer { position: sticky; bottom: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

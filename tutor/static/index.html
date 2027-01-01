@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>College application tutor</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='5' y='3' width='22' height='26' rx='2' fill='%238fb2cb'/><rect x='10' y='9' width='12' height='6' fill='%23fff'/></svg>">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="cover">
+    <h1>College application tutor</h1>
+    <div class="who" id="who" hidden>
+      <label for="student">Student</label>
+      <select id="student"></select>
+      <button type="button" class="quiet" id="add">Add student</button>
+      <button type="button" class="quiet" id="delete">Delete student</button>
+    </div>
+    <p class="model" id="model"></p>
+  </header>
+
+  <div class="problem" id="problem" role="alert" hidden></div>
+
+  <div class="desk">
+    <nav class="sessions" id="sessions" aria-label="Sessions" hidden>
+      <h2>Sessions</h2>
+      <ol id="session-list"></ol>
+      <button type="button" id="switch-session"></button>
+      <p class="hint" id="session-hint"></p>
+    </nav>
+
+    <main class="book">
+      <section class="welcome" id="welcome" hidden>
+        <form id="new-student">
+          <h2>Start your own file</h2>
+          <p>Talk about your college list, essays and deadlines. Two tutors answer every
+             message. They differ only in how they remember your earlier sessions.</p>
+          <label for="name">First name</label>
+          <input id="name" maxlength="60" autocomplete="given-name" required>
+          <button>Start session 1</button>
+        </form>
+        <div>
+          <h2>Try an example</h2>
+          <p>Imani is a high school senior with three past sessions. Since October the
+             test score, essay topic and college list have all changed.</p>
+          <p>Filing those sessions takes a few minutes the first time.</p>
+          <button type="button" id="example">Open Imani’s file</button>
+        </div>
+      </section>
+
+      <section id="conversation" hidden>
+        <div class="page-heads">
+          <div class="page-head">
+            <label for="rival">Compare with</label>
+            <select id="rival"></select>
+            <p id="rival-note"></p>
+          </div>
+          <div class="page-head">
+            <h2>MemCache</h2>
+            <p>Recalls facts, summaries and goals from past sessions, up to 2,000 tokens.</p>
+          </div>
+        </div>
+        <div id="thread"></div>
+        <form class="composer" id="composer">
+          <label for="message" class="sr">Message both tutors</label>
+          <textarea id="message" rows="2" maxlength="8000"
+                    placeholder="Write to both tutors"></textarea>
+          <button id="send">Send</button>
+        </form>
+        <p class="error" id="send-error" role="alert"></p>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p>This removes the student’s sessions and everything both tutors remember about
+         them. It cannot be undone.</p>
+      <div class="row">
+        <button value="cancel" class="quiet">Keep student</button>
+        <button value="delete" class="danger">Delete student</button>
+      </div>
+    </form>
+  </dialog>
+
+  <p class="sr" id="announce" role="status"></p>
+  <script src="/static/app.js"></script>
+</body>
+</html>

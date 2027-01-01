@@ -7,6 +7,12 @@
       "runtimeArgs": ["-m", "streamlit", "run", "frontend/demo_app.py",
                        "--server.port", "8501", "--server.headless", "true"],
       "port": 8501
+    },
+    {
+      "name": "tutor",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": ["-m", "tutor.server", "--port", "8502"],
+      "port": 8502
     }
   ]
 }
