@@ -1,0 +1,138 @@
+{
+ "model": null,
+ "history": "gold",
+ "recall_tokens": 2000,
+ "trips": 3,
+ "lengths": [
+  3,
+  5,
+  7
+ ],
+ "travellers": 20,
+ "excluded": [],
+ "errors": {},
+ "headline": "recall",
+ "agents": {
+  "no_memory": {
+   "recall": 0.0,
+   "constraint": null,
+   "memory_slots": null,
+   "own_slots": null,
+   "published": null,
+   "traveller_pass": null,
+   "trip_pass": null,
+   "recalled_tokens": 0.0,
+   "input_tokens": null,
+   "output_tokens": null,
+   "cost_usd": null,
+   "seconds": null,
+   "recall_most": 0.0,
+   "found": 0,
+   "found_most": 0,
+   "needed": 65
+  },
+  "full_history": {
+   "recall": 1.0,
+   "constraint": null,
+   "memory_slots": null,
+   "own_slots": null,
+   "published": null,
+   "traveller_pass": null,
+   "trip_pass": null,
+   "recalled_tokens": 2046.3968253968253,
+   "input_tokens": null,
+   "output_tokens": null,
+   "cost_usd": null,
+   "seconds": null,
+   "recall_most": 1.0,
+   "found": 65,
+   "found_most": 65,
+   "needed": 65
+  },
+  "vector_search": {
+   "recall": 0.676923076923077,
+   "constraint": null,
+   "memory_slots": null,
+   "own_slots": null,
+   "published": null,
+   "traveller_pass": null,
+   "trip_pass": null,
+   "recalled_tokens": 1485.1825396825398,
+   "input_tokens": null,
+   "output_tokens": null,
+   "cost_usd": null,
+   "seconds": null,
+   "recall_most": 0.676923076923077,
+   "found": 44,
+   "found_most": 44,
+   "needed": 65
+  },
+  "memcache": {
+   "recall": 0.2,
+   "constraint": null,
+   "memory_slots": null,
+   "own_slots": null,
+   "published": null,
+   "traveller_pass": null,
+   "trip_pass": null,
+   "recalled_tokens": 1053.968253968254,
+   "input_tokens": null,
+   "output_tokens": null,
+   "cost_usd": null,
+   "seconds": null,
+   "recall_most": 0.2923076923076923,
+   "found": 13,
+   "found_most": 19,
+   "needed": 65
+  }
+ },
+ "long_histories": {
+  "travellers": 9,
+  "with_needs": 17,
+  "agents": {
+   "no_memory": [
+    0,
+    0,
+    42
+   ],
+   "full_history": [
+    42,
+    42,
+    42
+   ],
+   "vector_search": [
+    21,
+    21,
+    42
+   ],
+   "memcache": [
+    6,
+    12,
+    42
+   ]
+  }
+ },
+ "differences": {
+  "no_memory": {
+   "difference": 0.20607807551332694,
+   "low": 0.1724137931034483,
+   "high": 0.23529411764705882,
+   "trips": 3,
+   "interval": false
+  },
+  "full_history": {
+   "difference": -0.7939219244866731,
+   "low": -0.8275862068965517,
+   "high": -0.7647058823529411,
+   "trips": 3,
+   "interval": false
+  },
+  "vector_search": {
+   "difference": -0.516244973488488,
+   "low": -0.7647058823529411,
+   "high": -0.3103448275862069,
+   "trips": 3,
+   "interval": false
+  }
+ }
+}

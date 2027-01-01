@@ -10,7 +10,6 @@ after a crash instead of restarting.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from dataclasses import asdict, dataclass, field
@@ -18,6 +17,7 @@ from pathlib import Path
 
 import httpx
 
+from evals.checkpoint import append_row, load_rows
 from evals.conditions import MemcacheCondition, NaiveRagCondition, RunRecord
 from evals.longmemeval.adapter import LongMemEvalQuestion
 from evals.longmemeval.ingest_cache import cached_ollama
@@ -110,37 +110,12 @@ def ollama_is_up() -> bool:
 
 
 def load_checkpoint(checkpoint_path: Path) -> list[dict]:
-    """The latest row per question, in first-seen order.
-
-    A retried question is appended again rather than rewritten in place, so
-    the last row wins. A torn final line (crash mid-write) is dropped.
-    """
-    if not checkpoint_path.exists():
-        return []
-    rows: dict[str, dict] = {}
-    with open(checkpoint_path) as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                logger.warning("Dropping torn checkpoint line")
-                continue
-            rows[row["question_id"]] = row
-    return list(rows.values())
+    """The latest row per question, in first-seen order."""
+    return load_rows(checkpoint_path, "question_id")
 
 
 def _append_checkpoint(checkpoint_path: Path, result: QuestionResult) -> None:
-    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    existing = checkpoint_path.read_bytes() if checkpoint_path.exists() else b""
-    with open(checkpoint_path, "a") as f:
-        if existing and not existing.endswith(b"\n"):
-            f.write("\n")  # keep a torn line from swallowing this row
-        f.write(json.dumps(result.to_dict()) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+    append_row(checkpoint_path, result.to_dict())
 
 
 def run_benchmark(
